@@ -11,10 +11,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(__dirname, "build");
 const port = Number(process.env.PORT) || 3000;
 const upstream = (process.env.API_UPSTREAM || "https://health.dkaitech.com").replace(/\/$/, "");
+const upstreamHost = new URL(upstream).host;
 
 const app = express();
-
-const upstreamHost = new URL(upstream).host;
 
 const proxy = createProxyMiddleware({
   target: upstream,
@@ -23,6 +22,8 @@ const proxy = createProxyMiddleware({
   ws: true,
   cookieDomainRewrite: "",
   xfwd: true,
+  // Keep /auth and /api prefixes when forwarding (do not mount with app.use('/auth', …)).
+  pathFilter: ["/auth", "/auth/**", "/api", "/api/**"],
   on: {
     proxyReq(proxyReq) {
       // Production rejects browser Origin from other hosts; present as same-site to upstream.
@@ -43,8 +44,7 @@ const proxy = createProxyMiddleware({
   },
 });
 
-app.use("/auth", proxy);
-app.use("/api", proxy);
+app.use(proxy);
 
 app.use(express.static(dist, { index: false, maxAge: "1h" }));
 
