@@ -14,6 +14,8 @@ const upstream = (process.env.API_UPSTREAM || "https://health.dkaitech.com").rep
 
 const app = express();
 
+const upstreamHost = new URL(upstream).host;
+
 const proxy = createProxyMiddleware({
   target: upstream,
   changeOrigin: true,
@@ -22,6 +24,12 @@ const proxy = createProxyMiddleware({
   cookieDomainRewrite: "",
   xfwd: true,
   on: {
+    proxyReq(proxyReq) {
+      // Production rejects browser Origin from other hosts; present as same-site to upstream.
+      proxyReq.setHeader("origin", upstream);
+      proxyReq.setHeader("referer", `${upstream}/`);
+      proxyReq.setHeader("host", upstreamHost);
+    },
     proxyRes(proxyRes) {
       const cookies = proxyRes.headers["set-cookie"];
       if (!cookies) return;
@@ -29,7 +37,7 @@ const proxy = createProxyMiddleware({
         cookie
           .replace(/;\s*Domain=[^;]*/gi, "")
           .replace(/;\s*Secure/gi, "; Secure")
-          .replace(/;\s*SameSite=[^;]*/gi, "; SameSite=None"),
+          .replace(/;\s*SameSite=[^;]*/gi, "; SameSite=Lax"),
       );
     },
   },
