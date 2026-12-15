@@ -6,3 +6,6 @@ frontend/.env.local
 **/__pycache__/
 *.pyc
 .DS_Store
+
+frontend/.data/
+.data/

@@ -1,19 +1,133 @@
 /**
- * Production server for Render: serve the Vite build and proxy API/auth
- * same-origin so cookie sessions work across the student portal URL.
+ * Production server for Render: serve the Vite build, handle student
+ * register/login locally, and proxy other /auth + /api calls upstream.
  */
 import express from "express";
+import cookieParser from "cookie-parser";
 import { createProxyMiddleware } from "http-proxy-middleware";
 import path from "path";
 import { fileURLToPath } from "url";
+import {
+  authenticateStudent,
+  createSession,
+  createStudent,
+  destroySession,
+  loginPayload,
+  publicProfile,
+  userFromSession,
+} from "./studentStore.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(__dirname, "build");
 const port = Number(process.env.PORT) || 3000;
 const upstream = (process.env.API_UPSTREAM || "https://health.dkaitech.com").replace(/\/$/, "");
 const upstreamHost = new URL(upstream).host;
+const SESSION_COOKIE = "sp_session";
 
 const app = express();
+app.use(cookieParser());
+
+function setSessionCookie(res, token) {
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax",
+    path: "/",
+    maxAge: 1000 * 60 * 60 * 24 * 30,
+  });
+}
+
+function clearSessionCookie(res) {
+  res.clearCookie(SESSION_COOKIE, { path: "/" });
+}
+
+async function forwardJson(req, res, upstreamPath) {
+  try {
+    const response = await fetch(`${upstream}${upstreamPath}`, {
+      method: req.method,
+      headers: {
+        "content-type": "application/json",
+        origin: upstream,
+        referer: `${upstream}/`,
+        host: upstreamHost,
+        cookie: req.headers.cookie || "",
+      },
+      body: ["GET", "HEAD"].includes(req.method) ? undefined : JSON.stringify(req.body ?? {}),
+    });
+    const text = await response.text();
+    const setCookie = response.headers.getSetCookie?.() || [];
+    for (const cookie of setCookie) {
+      res.append(
+        "set-cookie",
+        cookie
+          .replace(/;\s*Domain=[^;]*/gi, "")
+          .replace(/;\s*SameSite=[^;]*/gi, "; SameSite=Lax"),
+      );
+    }
+    res.status(response.status);
+    const type = response.headers.get("content-type");
+    if (type) res.setHeader("content-type", type);
+    res.send(text);
+  } catch (err) {
+    console.error("upstream forward failed", upstreamPath, err.message);
+    res.status(502).json({ detail: "Upstream API unavailable." });
+  }
+}
+
+app.post("/auth/register/student", express.json({ limit: "1mb" }), (req, res) => {
+  try {
+    const body = req.body || {};
+    const user = createStudent({
+      email: body.email,
+      password: body.password,
+      full_name: body.full_name,
+      institution: body.institution,
+      course_year: body.course_year,
+      interests: body.interests,
+    });
+    res.status(201).json({
+      message: "Student registered successfully. You can sign in now.",
+      user_id: user.user_id,
+      profile_id: user.profile_id,
+      email: user.email,
+      name: user.full_name,
+      user_type: "student",
+      email_verified: true,
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ detail: err.message || "Registration failed." });
+  }
+});
+
+app.post("/auth/login", express.json({ limit: "1mb" }), async (req, res) => {
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  const password = String(req.body?.password || "");
+  const local = authenticateStudent(email, password);
+  if (local) {
+    const token = createSession(local.user_id);
+    setSessionCookie(res, token);
+    return res.json(loginPayload(local));
+  }
+  return forwardJson(req, res, "/auth/login");
+});
+
+app.post("/auth/logout", express.json({ limit: "1mb" }), async (req, res) => {
+  const token = req.cookies?.[SESSION_COOKIE];
+  if (token) {
+    destroySession(token);
+    clearSessionCookie(res);
+    return res.json({ ok: true });
+  }
+  return forwardJson(req, res, "/auth/logout");
+});
+
+app.get("/api/student/me", (req, res, next) => {
+  const user = userFromSession(req.cookies?.[SESSION_COOKIE]);
+  if (user) {
+    return res.json(publicProfile(user));
+  }
+  return next();
+});
 
 function makeProxy(mountPrefix) {
   return createProxyMiddleware({
@@ -23,7 +137,6 @@ function makeProxy(mountPrefix) {
     ws: mountPrefix === "/api",
     cookieDomainRewrite: "",
     xfwd: true,
-    // Express strips the mount path; put it back so upstream sees /auth/... or /api/...
     pathRewrite: (reqPath) => `${mountPrefix}${reqPath}`,
     on: {
       proxyReq(proxyReq) {
