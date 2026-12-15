@@ -1,6 +1,6 @@
 /**
  * Production server for Render: serve the Vite build, handle student
- * register/login locally, and proxy other /auth + /api calls upstream.
+ * register/login + core /api/student routes locally, proxy the rest upstream.
  */
 import express from "express";
 import cookieParser from "cookie-parser";
@@ -13,9 +13,8 @@ import {
   createStudent,
   destroySession,
   loginPayload,
-  publicProfile,
-  userFromSession,
 } from "./studentStore.mjs";
+import { mountStudentApiRoutes } from "./studentApiRoutes.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(__dirname, "build");
@@ -121,13 +120,9 @@ app.post("/auth/logout", express.json({ limit: "1mb" }), async (req, res) => {
   return forwardJson(req, res, "/auth/logout");
 });
 
-app.get("/api/student/me", (req, res, next) => {
-  const user = userFromSession(req.cookies?.[SESSION_COOKIE]);
-  if (user) {
-    return res.json(publicProfile(user));
-  }
-  return next();
-});
+// Local student APIs (platform upstream does not expose /api/student/* yet)
+app.use("/api/student", express.json({ limit: "1mb" }));
+mountStudentApiRoutes(app);
 
 function makeProxy(mountPrefix) {
   return createProxyMiddleware({
