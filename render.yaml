@@ -1,5 +1,6 @@
 # Render Blueprint — DKAI Student Portal (standalone repo)
-# Serves the React UI and same-origin proxies /auth + /api to the platform API.
+# One Node web service serves the React UI and the student backend
+# (/auth/register/student, /auth/login, /api/student/*).
 
 services:
   - type: web
@@ -10,13 +11,22 @@ services:
     rootDir: frontend
     buildCommand: npm ci && npm run build
     startCommand: npm run serve
-    healthCheckPath: /
+    healthCheckPath: /api/student-portal/health
+    disk:
+      name: student-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: "22"
+      - key: STUDENT_DATA_DIR
+        value: /var/data
       - key: API_UPSTREAM
-        # Platform API that already serves /auth/* and /api/student/*
+        # Non-student platform routes (optional). Student APIs are local.
         value: https://health.dkaitech.com
-      # Leave empty so the browser calls same-origin /auth and /api (proxied).
+      # Leave empty so the browser calls same-origin /auth and /api.
       - key: REACT_APP_API_URL
         value: ""
+      # Optional: enable richer AVA / anatomy answers
+      - key: OPENAI_API_KEY
+        sync: false

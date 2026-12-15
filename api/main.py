@@ -1,31 +1,33 @@
 """
-Student Portal API entrypoint.
+Standalone health entrypoint for the student-portal API folder.
 
-The student routers live in the monorepo (`src/modules/student/*`) and depend on
-shared auth + database. This module re-exports that application so Render (or
-any host) can start a dedicated student API process from the repo root:
+Production on Render uses the Node service in `frontend/server.mjs`, which
+serves the UI and implements /auth + /api/student/* locally (the platform
+upstream does not expose student routes yet).
 
-  uvicorn student-portal.api.main:app --host 0.0.0.0 --port $PORT
-
-For a shared backend, run the main app and point the student frontend at it with
-REACT_APP_API_URL instead.
+This module remains for local smoke checks / future Docker packaging of a
+Python sidecar — it does not import the monorepo.
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+from fastapi import FastAPI
 
-ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from src.api.server import app  # noqa: E402
+app = FastAPI(title="DKAI Student Portal API", version="1.0.0")
 
 
 @app.get("/api/student-portal/health")
 def student_portal_health():
-    return {"ok": True, "service": "student-portal-api"}
+    return {
+        "ok": True,
+        "service": "student-portal-api",
+        "note": "Render production backend is frontend/server.mjs + studentApiRoutes.mjs",
+    }
+
+
+@app.get("/")
+def root():
+    return student_portal_health()
 
 
 __all__ = ["app"]

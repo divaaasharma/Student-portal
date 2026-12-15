@@ -17,12 +17,15 @@ function ensureStore() {
   }
 }
 
-function readStore() {
+export function readStore() {
   ensureStore();
-  return JSON.parse(fs.readFileSync(storePath, "utf8"));
+  const data = JSON.parse(fs.readFileSync(storePath, "utf8"));
+  if (!data.users) data.users = {};
+  if (!data.sessions) data.sessions = {};
+  return data;
 }
 
-function writeStore(data) {
+export function writeStore(data) {
   ensureStore();
   fs.writeFileSync(storePath, JSON.stringify(data, null, 2));
 }

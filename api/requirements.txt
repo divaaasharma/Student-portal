@@ -1,4 +1,2 @@
-# Install from the monorepo root instead:
-#   pip install -r requirements.txt
-#
-# Docker/Render use student-portal/api/Dockerfile which copies that root file.
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0

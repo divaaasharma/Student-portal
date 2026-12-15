@@ -1,0 +1,115 @@
+{
+  "systems": [
+    {
+      "id": "cardiovascular",
+      "title": "Cardiovascular \u2014 Heart & Great Vessels",
+      "summary": "Interactive 3D heart, great vessels, and coronary circulation. The ventricles form the anterior surface, and the aortic arch and pulmonary trunk rise above them.",
+      "layers": [
+        "Chambers",
+        "Valves",
+        "Vessels",
+        "Conduction",
+        "Coverings",
+        "Walls",
+        "Internal"
+      ]
+    },
+    {
+      "id": "cns",
+      "title": "Central Nervous System \u2014 Brain & Brainstem",
+      "summary": "Interactive 3D brain and brainstem from BodyParts3D: hemispheres, deep nuclei, ventricles, white-matter pathways, circle of Willis vessels, meninges, and spinal cord.",
+      "layers": [
+        "Forebrain",
+        "Brainstem",
+        "Ventricles",
+        "Deep nuclei",
+        "Pathways",
+        "Vessels",
+        "Coverings",
+        "Spinal"
+      ]
+    },
+    {
+      "id": "respiratory",
+      "title": "Respiratory \u2014 Tracheobronchial Tree & Lungs",
+      "summary": "Interactive 3D airway and lungs, from the larynx through the trachea and bronchi into the lobes, segments, vessels, and pleura.",
+      "layers": [
+        "Larynx",
+        "Airways",
+        "Lungs",
+        "Segments",
+        "Fissures",
+        "Pleura",
+        "Vessels"
+      ]
+    },
+    {
+      "id": "musculoskeletal",
+      "title": "Musculoskeletal \u2014 Bones, Joints & Neurovascular Structures",
+      "summary": "Interactive 3D skeleton with joints, ligaments, tendons, skeletal muscles, limb arteries and veins, and peripheral and cranial nerves. Meshes come from BodyParts3D and the SPL knee atlas.",
+      "layers": [
+        "Bones",
+        "Ligaments",
+        "Muscles",
+        "Vessels",
+        "Nerves"
+      ]
+    },
+    {
+      "id": "renal_hepatobiliary",
+      "title": "Renal / Hepatobiliary",
+      "summary": "Interactive 3D kidneys, adrenals, liver lobes, porta hepatis vessels, bile ducts, and gallbladder.",
+      "layers": [
+        "Renal",
+        "Hepatobiliary",
+        "Lobes",
+        "Segments",
+        "Vessels",
+        "Ducts",
+        "Adrenals"
+      ]
+    }
+  ],
+  "regions": [
+    {
+      "id": "upper_limb",
+      "title": "Upper limb",
+      "structure_count": 0
+    },
+    {
+      "id": "lower_limb",
+      "title": "Lower limb",
+      "structure_count": 0
+    },
+    {
+      "id": "thorax",
+      "title": "Thorax",
+      "structure_count": 0
+    },
+    {
+      "id": "abdomen",
+      "title": "Abdomen",
+      "structure_count": 0
+    },
+    {
+      "id": "pelvis_perineum",
+      "title": "Pelvis and perineum",
+      "structure_count": 0
+    },
+    {
+      "id": "head_neck",
+      "title": "Head and neck",
+      "structure_count": 0
+    },
+    {
+      "id": "back",
+      "title": "Back",
+      "structure_count": 0
+    },
+    {
+      "id": "general",
+      "title": "General",
+      "structure_count": 0
+    }
+  ]
+}

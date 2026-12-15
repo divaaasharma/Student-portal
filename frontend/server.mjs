@@ -1,6 +1,7 @@
 /**
  * Production server for Render: serve the Vite build, handle student
- * register/login + core /api/student routes locally, proxy the rest upstream.
+ * register/login + /api/student/* locally, proxy remaining /auth + /api
+ * to the platform upstream when needed.
  */
 import express from "express";
 import cookieParser from "cookie-parser";
@@ -13,6 +14,7 @@ import {
   createStudent,
   destroySession,
   loginPayload,
+  userFromSession,
 } from "./studentStore.mjs";
 import { mountStudentApiRoutes } from "./studentApiRoutes.mjs";
 
@@ -25,6 +27,15 @@ const SESSION_COOKIE = "sp_session";
 
 const app = express();
 app.use(cookieParser());
+
+app.get("/api/student-portal/health", (_req, res) => {
+  res.json({
+    ok: true,
+    service: "dkai-student-portal",
+    student_api: "local",
+    upstream,
+  });
+});
 
 function setSessionCookie(res, token) {
   res.cookie(SESSION_COOKIE, token, {
@@ -120,8 +131,16 @@ app.post("/auth/logout", express.json({ limit: "1mb" }), async (req, res) => {
   return forwardJson(req, res, "/auth/logout");
 });
 
+app.get("/auth/me", express.json({ limit: "1mb" }), (req, res, next) => {
+  const user = userFromSession(req.cookies?.[SESSION_COOKIE]);
+  if (user) {
+    return res.json(loginPayload(user));
+  }
+  return next();
+});
+
 // Local student APIs (platform upstream does not expose /api/student/* yet)
-app.use("/api/student", express.json({ limit: "1mb" }));
+app.use("/api/student", express.json({ limit: "2mb" }));
 mountStudentApiRoutes(app);
 
 function makeProxy(mountPrefix) {
@@ -161,7 +180,14 @@ function makeProxy(mountPrefix) {
 }
 
 app.use("/auth", makeProxy("/auth"));
-app.use("/api", makeProxy("/api"));
+const apiProxy = makeProxy("/api");
+// Do not proxy /api/student — already handled above. Other /api/* still upstream.
+app.use("/api", (req, res, next) => {
+  if (req.path === "/student" || req.path.startsWith("/student/")) {
+    return res.status(404).json({ detail: "Student API route not found." });
+  }
+  return apiProxy(req, res, next);
+});
 
 app.use(express.static(dist, { index: false, maxAge: "1h" }));
 
@@ -170,5 +196,5 @@ app.get("*", (_req, res) => {
 });
 
 app.listen(port, "0.0.0.0", () => {
-  console.log(`Student portal listening on :${port} → ${upstream}`);
+  console.log(`Student portal listening on :${port} (local /api/student) → ${upstream}`);
 });

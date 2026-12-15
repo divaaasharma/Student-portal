@@ -51,36 +51,36 @@ This refreshes `pages/StudentPortal`, `api/student.ts`, moderation client, theme
 
 ## Deploy on Render
 
-### Option A — Blueprint
+### Blueprint (recommended)
 
-1. Push this repo to GitHub/GitLab.
-2. In Render: **New → Blueprint** → select the repo → `student-portal/render.yaml`.
-3. Set secrets on **dkai-student-api**: `DATABASE_URL`, and the same env vars your main API needs (LLM keys, Redis, LiveKit, etc.).
-4. After both services are live:
-   - API: set `STUDENT_PORTAL_CORS_ORIGINS` to the Static Site URL (and ensure the monorepo CORS allowlist includes it if required).
-   - Web: set `REACT_APP_API_URL` to the API URL (rebuild the static site after changing build-time env).
+1. Push this repo to GitHub.
+2. In Render: **New → Blueprint** → select the repo → `render.yaml`.
+3. Service **dkai-student-portal** builds `frontend/`, serves the UI, and runs the **local student backend** (`server.mjs` + `studentApiRoutes.mjs`):
+   - `POST /auth/register/student`, `POST /auth/login`
+   - Full `/api/student/*` (community, workspace, AVA, cases, study, anatomy lists, …)
+4. Optional env on the web service:
+   - `OPENAI_API_KEY` — richer AVA / anatomy answers
+   - `API_UPSTREAM` — only for non-student platform routes (default `https://health.dkaitech.com`)
+5. Student accounts persist on the Render disk at `/var/data`.
 
-### Option B — Frontend only (fastest)
+Health check: `GET /api/student-portal/health`
 
-1. Create a **Static Site** with root `student-portal/frontend`.
-2. Build: `npm ci && npm run build`
-3. Publish: `build`
-4. Rewrite all routes to `/index.html`.
-5. Set `REACT_APP_API_URL` to your **existing** production API that already serves `/api/student/*` and `/auth/*`.
+### Local API against the monorepo (optional)
 
-### Option C — Docker API
-
-From the monorepo root:
+When developing against the full Python platform:
 
 ```bash
-docker build -f student-portal/api/Dockerfile -t dkai-student-api .
-docker run --env-file .env -p 8000:8000 dkai-student-api
+cd /path/to/DKai_Helath_Platform
+source .venv/bin/activate
+uvicorn src.api.server:app --host 127.0.0.1 --port 8000
 ```
+
+Leave `REACT_APP_API_URL` empty so Vite proxies `/auth` + `/api` to port 8000.
 
 ## Notes
 
-- The API is not a full rewrite: student features share the monorepo database, auth cookies, and AI providers.
-- Cookie auth across different Render hostnames needs correct `CORS` + cookie `SameSite`/`Secure` settings on the shared auth stack.
+- On Render, student APIs are **self-contained in this repo** (Node). The platform upstream does not need `/api/student/*` for the portal to work.
+- Cookie sessions use the `sp_session` httpOnly cookie on the same Render hostname (no cross-site CORS issues for student auth).
 - Anatomy GLBs are ~22 MB; keep them in git LFS or sync before build if your host strips large binaries.
 
 # Student-portal
