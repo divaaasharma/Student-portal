@@ -15,36 +15,45 @@ const upstreamHost = new URL(upstream).host;
 
 const app = express();
 
-const proxy = createProxyMiddleware({
-  target: upstream,
-  changeOrigin: true,
-  secure: true,
-  ws: true,
-  cookieDomainRewrite: "",
-  xfwd: true,
-  // Keep /auth and /api prefixes when forwarding (do not mount with app.use('/auth', …)).
-  pathFilter: ["/auth", "/auth/**", "/api", "/api/**"],
-  on: {
-    proxyReq(proxyReq) {
-      // Production rejects browser Origin from other hosts; present as same-site to upstream.
-      proxyReq.setHeader("origin", upstream);
-      proxyReq.setHeader("referer", `${upstream}/`);
-      proxyReq.setHeader("host", upstreamHost);
+function makeProxy(mountPrefix) {
+  return createProxyMiddleware({
+    target: upstream,
+    changeOrigin: true,
+    secure: true,
+    ws: mountPrefix === "/api",
+    cookieDomainRewrite: "",
+    xfwd: true,
+    // Express strips the mount path; put it back so upstream sees /auth/... or /api/...
+    pathRewrite: (reqPath) => `${mountPrefix}${reqPath}`,
+    on: {
+      proxyReq(proxyReq) {
+        proxyReq.setHeader("origin", upstream);
+        proxyReq.setHeader("referer", `${upstream}/`);
+        proxyReq.setHeader("host", upstreamHost);
+      },
+      proxyRes(proxyRes) {
+        const cookies = proxyRes.headers["set-cookie"];
+        if (!cookies) return;
+        proxyRes.headers["set-cookie"] = cookies.map((cookie) =>
+          cookie
+            .replace(/;\s*Domain=[^;]*/gi, "")
+            .replace(/;\s*Secure/gi, "; Secure")
+            .replace(/;\s*SameSite=[^;]*/gi, "; SameSite=Lax"),
+        );
+      },
+      error(err, _req, res) {
+        console.error("proxy error", mountPrefix, err.message);
+        if (!res.headersSent) {
+          res.writeHead(502, { "Content-Type": "application/json" });
+        }
+        res.end(JSON.stringify({ detail: "Upstream API unavailable." }));
+      },
     },
-    proxyRes(proxyRes) {
-      const cookies = proxyRes.headers["set-cookie"];
-      if (!cookies) return;
-      proxyRes.headers["set-cookie"] = cookies.map((cookie) =>
-        cookie
-          .replace(/;\s*Domain=[^;]*/gi, "")
-          .replace(/;\s*Secure/gi, "; Secure")
-          .replace(/;\s*SameSite=[^;]*/gi, "; SameSite=Lax"),
-      );
-    },
-  },
-});
+  });
+}
 
-app.use(proxy);
+app.use("/auth", makeProxy("/auth"));
+app.use("/api", makeProxy("/api"));
 
 app.use(express.static(dist, { index: false, maxAge: "1h" }));
 
