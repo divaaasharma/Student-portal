@@ -82,3 +82,5 @@ docker run --env-file .env -p 8000:8000 dkai-student-api
 - The API is not a full rewrite: student features share the monorepo database, auth cookies, and AI providers.
 - Cookie auth across different Render hostnames needs correct `CORS` + cookie `SameSite`/`Secure` settings on the shared auth stack.
 - Anatomy GLBs are ~22 MB; keep them in git LFS or sync before build if your host strips large binaries.
+
+# Student-portal
