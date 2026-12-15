@@ -1,4 +1,4 @@
-# DKAI Student Portal (standalone)
+# DKAI Student Portal 
 
 Self-contained folder for shipping the student academic workspace separately from the doctor/patient CRM UI.
 
