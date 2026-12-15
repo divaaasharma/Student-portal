@@ -1,0 +1,40 @@
+# Render Blueprint — Student Portal
+# https://render.com/docs/blueprint-spec
+#
+# 1) Static Site = React student UI (this folder's frontend/)
+# 2) Web Service = API (monorepo student + auth routers)
+#
+# After first deploy, set STUDENT_PORTAL_CORS_ORIGINS on the API to your
+# Static Site URL, and set REACT_APP_API_URL on the Static Site to the API URL.
+
+services:
+  - type: web
+    name: dkai-student-api
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./student-portal/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/student-portal/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: STUDENT_PORTAL_CORS_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+
+  - type: web
+    name: dkai-student-web
+    runtime: static
+    rootDir: student-portal/frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: build
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: REACT_APP_API_URL
+        sync: false

@@ -1,0 +1,283 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer utilities {
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 4px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    background: #e5e7eb;
+    border-radius: 4px;
+  }
+
+  .custom-scrollbar:hover::-webkit-scrollbar-thumb {
+    background: #d1d5db;
+  }
+}
+
+body {
+  margin: 0;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto", "Oxygen", "Ubuntu",
+    "Cantarell", "Fira Sans", "Droid Sans", "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code {
+  font-family:
+    source-code-pro, Menlo, Monaco, Consolas, "Courier New", monospace;
+}
+
+.clinical-ui {
+  font-family: "Plus Jakarta Sans", "Segoe UI", sans-serif;
+}
+
+.clinical-display {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+}
+
+@keyframes fly-out-in {
+  0% {
+    transform: translate(0, 0) scale(1);
+    opacity: 1;
+  }
+
+  30% {
+    transform: translate(15px, -15px) scale(0.8);
+    opacity: 0;
+  }
+
+  40% {
+    transform: translate(-15px, 15px) scale(0.8);
+    opacity: 0;
+  }
+
+  100% {
+    transform: translate(0, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+.custom-markdown-content {
+  @apply text-[14px] md:text-[15px];
+}
+
+.custom-markdown-content p,
+.custom-markdown-content ul,
+.custom-markdown-content ol {
+  @apply mb-4 text-gray-700 dark:text-gray-300;
+}
+
+.custom-markdown-content p:last-child {
+  @apply mb-0;
+}
+
+.custom-markdown-content strong {
+  @apply font-bold text-gray-900 dark:text-gray-100;
+}
+
+.custom-markdown-content ul {
+  @apply list-disc pl-6;
+}
+
+.custom-markdown-content ol {
+  @apply list-decimal pl-6;
+}
+
+.custom-markdown-content li {
+  @apply mb-2;
+}
+
+.custom-markdown-content h1,
+.custom-markdown-content h2,
+.custom-markdown-content h3 {
+  @apply font-bold text-gray-900 dark:text-white mt-6 mb-2 tracking-tight;
+}
+.custom-markdown-content h3 { @apply text-[1.1em]; }
+.custom-markdown-content h2 { @apply text-[1.25em]; }
+.custom-markdown-content h1 { @apply text-[1.5em]; }
+
+@keyframes derm-visual-dot-ripple {
+  0%,
+  100% {
+    opacity: calc(var(--dot-o) * 0.18);
+    transform: scale(calc(var(--dot-s) * 0.45));
+    filter: brightness(0.85);
+  }
+  12% {
+    opacity: var(--dot-o);
+    transform: scale(var(--dot-s));
+    filter: brightness(1.35);
+  }
+  28%,
+  100% {
+    opacity: calc(var(--dot-o) * 0.18);
+    transform: scale(calc(var(--dot-s) * 0.45));
+    filter: brightness(0.85);
+  }
+}
+
+.derm-visual-dot {
+  transform-origin: center;
+  will-change: transform, opacity, filter;
+  animation: derm-visual-dot-ripple 2.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation-delay: calc(var(--dot-delay, 0) * 1.35s);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .derm-visual-dot {
+    animation: derm-visual-dot-ripple 4s ease-in-out infinite;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #derm-consult-print-root,
+  #derm-consult-print-root * {
+    visibility: visible;
+  }
+  #derm-consult-print-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    border: none;
+  }
+  .derm-studio-step button,
+  .sticky {
+    display: none !important;
+  }
+}
+
+@layer components {
+  .clinic-card {
+    @apply rounded-2xl border border-gray-200 bg-white p-4 text-gray-900;
+  }
+
+  .clinic-card h2 {
+    @apply text-[15px] font-bold text-gray-900;
+  }
+
+  .clinic-card p {
+    @apply mt-1 text-[13px] text-gray-500;
+  }
+
+  .clinic-btn {
+    @apply inline-flex items-center justify-center rounded-xl bg-gray-900 px-3.5 py-2 text-[12px] font-bold text-white hover:bg-gray-800 disabled:opacity-50;
+  }
+
+  .cm-toolbar {
+    @apply flex flex-wrap items-end gap-3;
+  }
+
+  .cm-toolbar label {
+    @apply grid min-w-[12rem] flex-1 gap-1 text-[12px] font-bold text-gray-500;
+  }
+
+  .cm-toolbar input,
+  .cm-toolbar select {
+    @apply w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-900;
+  }
+
+  .cm-toolbar .clinic-btn {
+    @apply shrink-0;
+  }
+
+  .clinic-table-wrap {
+    @apply overflow-x-auto rounded-2xl border border-gray-200 bg-white;
+  }
+
+  .clinic-table {
+    @apply w-full min-w-[720px] border-collapse text-left;
+  }
+
+  .clinic-table th {
+    @apply px-3 py-2 text-[11px] font-bold uppercase tracking-wide text-gray-500;
+  }
+
+  .clinic-table td {
+    @apply border-t border-gray-100 px-3 py-3 align-top text-sm text-gray-800;
+  }
+
+  .cm-row-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .cm-directory-search-bar {
+    @apply flex flex-col gap-3 rounded-xl border border-gray-200 bg-gray-50/80 p-4 sm:flex-row sm:items-end sm:justify-between;
+  }
+
+  .cm-directory-search-bar label {
+    @apply grid w-full max-w-xl flex-1 gap-1 text-[12px] font-bold text-gray-500;
+  }
+
+  .cm-directory-search-bar input {
+    @apply w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900;
+  }
+
+  .cm-directory-add-grid {
+    @apply grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-12 xl:items-end;
+  }
+
+  .cm-directory-add-grid label {
+    @apply grid gap-1 text-[12px] font-bold text-gray-500;
+  }
+
+  .cm-directory-add-grid input,
+  .cm-directory-add-grid select {
+    @apply w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-900;
+  }
+
+  .cm-directory-add-grid .cm-directory-add-actions {
+    @apply flex flex-wrap items-center gap-2 sm:col-span-2 xl:col-span-12;
+  }
+
+  .clinic-table button,
+  .clinic-form .cm-row-actions button[type="button"] {
+    @apply text-[12px] font-bold;
+  }
+
+  .clinic-form {
+    @apply grid gap-3;
+  }
+
+  .clinic-form fieldset {
+    @apply m-0 grid gap-2 border-0 p-0;
+  }
+
+  .clinic-form legend {
+    @apply mb-1 text-[12px] font-bold text-teal-700;
+  }
+
+  .clinic-form label {
+    @apply grid gap-1 text-[12px] font-bold text-gray-600;
+  }
+
+  .clinic-form label:has(input[type="checkbox"]) {
+    @apply flex flex-row items-center justify-start gap-2.5 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-[13px] font-semibold text-gray-900;
+  }
+
+  .clinic-form input,
+  .clinic-form select,
+  .clinic-form textarea {
+    @apply w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-900 outline-none focus:border-gray-900;
+  }
+
+  .clinic-form input[type="checkbox"] {
+    @apply h-4 w-4 shrink-0 rounded border-gray-300 p-0;
+  }
+
+  .clinic-dialog {
+    @apply rounded-2xl border border-gray-200 bg-white text-gray-900;
+  }
+}
