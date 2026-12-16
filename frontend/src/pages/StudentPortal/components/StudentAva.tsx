@@ -376,19 +376,36 @@ const StudentAva: React.FC = () => {
   };
 
   const sendClip = async (audio: Blob) => {
+    const file = pendingFile;
     beginSpokenTurn();
     setBusy(true);
     setError(null);
+    setPendingFile(null);
     try {
+      let sheet = "";
+      if (file) {
+        setUploading(true);
+        const note = await uploadLectureNotes(file);
+        uploadedNames.current = [...uploadedNames.current, note.filename || file.name].slice(-8);
+        sheet = note.assistant_text?.trim() || lectureSheet(note);
+      }
       const reply = await sendStudentAvaVoice(audio, language, uploadedNames.current);
-      if (reply.transcript) push("user", reply.transcript);
-      const messageId = push("assistant", reply.text);
+      const spoken = reply.transcript?.trim() || "";
+      push(
+        "user",
+        [spoken, file ? `(Uploaded ${file.name})` : ""].filter(Boolean).join("\n") ||
+          (file ? `Uploaded ${file.name}` : "Voice message"),
+      );
+      const assistantText = sheet ? `${sheet}\n\n${reply.text}` : reply.text;
+      const messageId = push("assistant", assistantText);
       setPending(reply.pending_confirmation);
       finishSpokenTurn(messageId, reply.text);
     } catch (err) {
       voice.dismissLive();
       setError(mediaError(err));
+      if (file) setPendingFile(file);
     } finally {
+      setUploading(false);
       setBusy(false);
     }
   };
