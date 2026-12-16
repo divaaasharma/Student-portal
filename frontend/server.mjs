@@ -207,10 +207,31 @@ app.use("/api", (req, res, next) => {
   return apiProxy(req, res, next);
 });
 
-app.use(express.static(dist, { index: false, maxAge: "1h" }));
+app.use(
+  express.static(dist, {
+    index: false,
+    maxAge: "1h",
+    setHeaders(res, filePath) {
+      if (filePath.endsWith(".wasm")) {
+        res.setHeader("Content-Type", "application/wasm");
+      }
+    },
+  }),
+);
 
-app.get("*", (_req, res) => {
-  res.sendFile(path.join(dist, "index.html"));
+// Never SPA-fallback binary/static asset paths (Draco, GLBs, etc.) — missing
+// files must 404 so Three.js can fail clearly instead of parsing index.html.
+app.get("*", (req, res) => {
+  const p = req.path || "";
+  if (
+    p.startsWith("/models/") ||
+    p.startsWith("/draco/") ||
+    p.startsWith("/assets/") ||
+    /\.(glb|gltf|wasm|bin|png|jpg|jpeg|webp|svg|ico|map|css|js)$/i.test(p)
+  ) {
+    return res.status(404).type("text/plain").send("Not found");
+  }
+  return res.sendFile(path.join(dist, "index.html"));
 });
 
 initStore()

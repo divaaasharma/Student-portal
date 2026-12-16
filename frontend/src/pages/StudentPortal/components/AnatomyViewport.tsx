@@ -749,7 +749,8 @@ const AnatomyViewport: React.FC<AnatomyViewportProps> = ({
           addTissueMarkers();
           setModelVersion((value) => value + 1);
         })
-        .catch(() => {
+        .catch((err) => {
+          console.warn("Anatomy GLB load failed; using sculpted fallback", err);
           draco.dispose();
           if (!stopped) buildSculpted();
         });

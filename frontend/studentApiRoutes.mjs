@@ -40,11 +40,17 @@ const STUDY_TOPICS = [
   "Research",
 ];
 
-let anatomyCatalog = { systems: [], regions: [] };
+let anatomyCatalog = { systems: [], regions: [], systems_detail: {}, regions_detail: {}, structures: {} };
 try {
-  anatomyCatalog = JSON.parse(readFileSync(path.join(__dirname, "anatomyCatalog.json"), "utf8"));
-} catch {
-  // optional asset
+  const catalogPath = path.join(__dirname, "anatomyCatalog.json");
+  anatomyCatalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+  const systemCount = (anatomyCatalog.systems || []).length;
+  const detailCount = Object.keys(anatomyCatalog.systems_detail || {}).length;
+  console.log(
+    `anatomy catalog loaded (${systemCount} systems, ${detailCount} details, ${catalogPath})`,
+  );
+} catch (err) {
+  console.error("anatomy catalog failed to load", err.message);
 }
 
 function readMultipartFields(req) {
@@ -1456,7 +1462,9 @@ export function mountStudentApiRoutes(app) {
   app.get("/api/student/anatomy/systems", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json({ systems: anatomyCatalog.systems || [] });
+    const systems = anatomyCatalog.systems || [];
+    console.log(`anatomy systems list user=${user.user_id} count=${systems.length}`);
+    return res.json({ systems });
   });
 
   app.get("/api/student/anatomy/systems/:systemId/structures/:structureId", (req, res) => {

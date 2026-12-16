@@ -228,8 +228,10 @@ const AnatomyExplorer: React.FC = () => {
         setLandmarkId(null);
         setSideTab("reference");
       })
-      .catch(() => {
-        if (!cancelled) setError("The anatomy atlas could not be loaded.");
+      .catch((err) => {
+        if (!cancelled) {
+          setError(errorText(err, "The anatomy atlas could not be loaded."));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
