@@ -884,7 +884,13 @@ export async function deleteLectureNote(noteId: string): Promise<void> {
 
 export async function speakStudentAva(text: string, language: "en" | "hi" | "hinglish"): Promise<Blob> {
   const response = await apiClient.post("/api/student/assistant/speak", { text, language }, { responseType: "blob", timeout: 60000 });
-  return response.data;
+  const blob = response.data as Blob;
+  const contentType = String(response.headers?.["content-type"] || blob?.type || "").toLowerCase();
+  // Server returns JSON (501/502) when cloud TTS is unavailable — treat as failure so UI uses browser voice.
+  if (!blob || blob.size < 64 || contentType.includes("application/json") || contentType.includes("text/")) {
+    throw new Error("Cloud TTS unavailable");
+  }
+  return blob;
 }
 
 export async function uploadEvidencePdf(sessionId: string, openalexId: string, file: File): Promise<EvidenceSession> {

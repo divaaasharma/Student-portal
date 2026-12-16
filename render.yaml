@@ -36,7 +36,17 @@ services:
       - key: ELEVENLABS_VOICE_NAME
         value: rachel
       # Optional: ELEVENLABS_VOICE_ID=<cloned-or-custom-id> overrides ELEVENLABS_VOICE_NAME
-      # Optional: ELEVENLABS_MODEL_ID=eleven_turbo_v2_5
+      - key: ELEVENLABS_MODEL_ID
+        value: eleven_turbo_v2_5
+      # Clear feminine delivery
+      - key: ELEVENLABS_STABILITY
+        value: "0.52"
+      - key: ELEVENLABS_SIMILARITY
+        value: "0.85"
+      - key: ELEVENLABS_STYLE
+        value: "0.12"
+      - key: ELEVENLABS_SPEAKER_BOOST
+        value: "true"
       # Tone / OpenAI fallback voice (used when ElevenLabs is unset)
       - key: AVA_VOICE_NAME
         value: Ava

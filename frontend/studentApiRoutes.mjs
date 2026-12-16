@@ -288,11 +288,15 @@ async function elevenLabsTtsAudio(text) {
     body: JSON.stringify({
       text: String(text || "").slice(0, 5000),
       model_id: ELEVENLABS_MODEL_ID,
+      // Keep American English — multilingual models can otherwise drift Latin/Romance.
+      language_code: (process.env.ELEVENLABS_LANGUAGE_CODE || "en").trim() || "en",
       voice_settings: {
-        stability: Number(process.env.ELEVENLABS_STABILITY || 0.45) || 0.45,
-        similarity_boost: Number(process.env.ELEVENLABS_SIMILARITY || 0.75) || 0.75,
-        style: Number(process.env.ELEVENLABS_STYLE || 0) || 0,
-        use_speaker_boost: true,
+        stability: Number(process.env.ELEVENLABS_STABILITY || 0.52) || 0.52,
+        similarity_boost: Number(process.env.ELEVENLABS_SIMILARITY || 0.85) || 0.85,
+        style: Number(process.env.ELEVENLABS_STYLE || 0.12) || 0.12,
+        use_speaker_boost: String(process.env.ELEVENLABS_SPEAKER_BOOST || "true")
+          .trim()
+          .toLowerCase() !== "false",
       },
     }),
   });

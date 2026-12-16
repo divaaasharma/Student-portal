@@ -25,9 +25,10 @@ export const AVA_TTS_MODEL = (process.env.AVA_TTS_MODEL || "tts-1-hd").trim() ||
  */
 export const ELEVENLABS_VOICE_PRESETS = {
   rachel: { id: "21m00Tcm4TlvDq8ikWAM", label: "Rachel" },
-  sarah: { id: "EXAVITQu7ur1fxvvHjZV", label: "Sarah" },
-  jessica: { id: "cgSgspJ2msmBaCrS9C5A", label: "Jessica" },
-  bella: { id: "jBpfuIE2acCO8z3wKNLl", label: "Bella" },
+  sarah: { id: "EXAVITQu4vr4xnSDxMaL", label: "Sarah" },
+  jessica: { id: "cgSgspJ2msm6clMCkdW9", label: "Jessica" },
+  // Soft American (Laura) — avoid accents that read as Latin/Romance
+  bella: { id: "FGY2WhTYpPnrIDTdsKH5", label: "Bella" },
 };
 
 export const ELEVENLABS_MODEL_ID =
