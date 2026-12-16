@@ -70,6 +70,11 @@ app.get("/api/student-portal/health", (_req, res) => {
       preferred: eleven ? "elevenlabs" : openai ? "openai" : "browser",
       voice_name: (process.env.ELEVENLABS_VOICE_NAME || "rachel").trim().toLowerCase(),
     },
+    stt: {
+      whisper: openai,
+      model: (process.env.WHISPER_MODEL || "whisper-1").trim(),
+      preferred: openai ? "openai-whisper" : "unavailable",
+    },
     realtime: {
       direct_ws: "/api/student/messages/ws",
       community_sse: "/api/student/community/channels/:slug/events",

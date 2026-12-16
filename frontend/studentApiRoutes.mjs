@@ -51,6 +51,7 @@ import {
   storeAnalyserFile,
   validateAnalyserUpload,
 } from "./analyserService.mjs";
+import { transcribeClip, transcriptionConfigured } from "./voiceTranscribe.mjs";
 
 const SESSION_COOKIE = "sp_session";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2009,12 +2010,44 @@ export function mountStudentApiRoutes(app) {
   app.post("/api/student/assistant/voice", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json(
-      avaReply(
-        "Voice transcription isn’t enabled on this Render demo yet. Type your question in the chat, and I’ll answer there.",
-        ["voice"],
-      ),
-    );
+    try {
+      if (!transcriptionConfigured()) {
+        return res.status(503).json({
+          detail: "Voice transcription is not configured. Set OPENAI_API_KEY on Render.",
+        });
+      }
+      const type = String(req.headers["content-type"] || "");
+      if (!type.includes("multipart/form-data")) {
+        return res.status(400).json({ detail: "Send a multipart audio clip." });
+      }
+      const upload = await readMultipartUpload(req);
+      const audio = upload.file;
+      if (!audio?.data?.length) {
+        return res.status(400).json({ detail: "Record a short clip, then send it." });
+      }
+      const language = String(upload.fields.language || "en").trim().toLowerCase() || "en";
+      const transcript = await transcribeClip(audio.data, {
+        filename: audio.filename,
+        contentType: audio.contentType,
+        language,
+      });
+      let reply;
+      try {
+        const llm = await llmReply(transcript, user);
+        reply = llm ? avaReply(llm, ["voice", "llm"]) : localAssistantReply(transcript, user);
+      } catch (err) {
+        console.error("assistant voice chat failed", err.message);
+        reply = localAssistantReply(transcript, user);
+      }
+      reply.tools_used = Array.from(new Set([...(reply.tools_used || []), "voice", "whisper"]));
+      reply.transcript = transcript;
+      return res.json(reply);
+    } catch (err) {
+      console.error("assistant voice failed", err.message);
+      return res.status(err.statusCode || 502).json({
+        detail: err.message || "Voice transcription failed.",
+      });
+    }
   });
 
   app.post("/api/student/assistant/photo", async (req, res) => {

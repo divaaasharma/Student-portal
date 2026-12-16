@@ -32,6 +32,9 @@ services:
         sync: false
       - key: OPENAI_MODEL
         value: gpt-4o-mini
+      # Ava microphone → Whisper transcript (requires OPENAI_API_KEY)
+      - key: WHISPER_MODEL
+        value: whisper-1
       # Optional: broaden medical search beyond PubMed (allowlisted domains only)
       - key: TAVILY_API_KEY
         sync: false
