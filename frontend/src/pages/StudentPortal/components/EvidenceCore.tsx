@@ -41,7 +41,11 @@ const ClaimBlock: React.FC<{ claim: EvidenceClaim }> = ({ claim }) => (
     {claim.reason && <p className="mt-2 text-sm text-[var(--sp-ink-soft)]">{claim.reason}</p>}
     {claim.openalex_id && (
       <a
-        href={`https://openalex.org/${claim.openalex_id}`}
+        href={
+          /^PMID:\d+$/i.test(claim.openalex_id)
+            ? `https://pubmed.ncbi.nlm.nih.gov/${claim.openalex_id.replace(/^PMID:/i, "")}/`
+            : `https://openalex.org/${claim.openalex_id}`
+        }
         target="_blank"
         rel="noreferrer"
         className="mt-1 block text-sm font-semibold text-[var(--sp-action)]"

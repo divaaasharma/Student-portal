@@ -52,6 +52,18 @@ import {
   validateAnalyserUpload,
 } from "./analyserService.mjs";
 import { transcribeClip, transcriptionConfigured } from "./voiceTranscribe.mjs";
+import {
+  OpenAlexError,
+  appraiseFromAbstracts,
+  getWork,
+  openalexKey,
+  searchEvidenceWorks,
+} from "./evidenceOpenAlex.mjs";
+import {
+  browserLivekitUrl,
+  createLivekitJoinToken,
+  livekitConfigured,
+} from "./livekitToken.mjs";
 
 const SESSION_COOKIE = "sp_session";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1358,7 +1370,51 @@ export function mountStudentApiRoutes(app) {
   app.post("/api/student/messages/:threadId/video", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.status(503).json({ detail: "Video calls are not configured on this deploy." });
+    if (!livekitConfigured()) {
+      return res.status(503).json({
+        detail: "Video calls are not configured on this deploy. Set LIVEKIT_API_KEY, LIVEKIT_API_SECRET, and LIVEKIT_PUBLIC_URL.",
+      });
+    }
+    const store = ensurePlatformChannels(readStore());
+    const thread = store.direct_threads[req.params.threadId];
+    if (!thread || !thread.member_ids.includes(user.user_id)) {
+      return res.status(404).json({ detail: "Thread not found" });
+    }
+    const roomName = `student-dm-${String(thread.id).replace(/-/g, "")}`;
+    try {
+      const token = createLivekitJoinToken({
+        roomName,
+        identity: user.user_id,
+        name: user.full_name || "Student",
+      });
+      const notice = "Started a video call. Tap Video to join.";
+      const messages = store.direct_messages[thread.id] || [];
+      const latest = messages[messages.length - 1];
+      if (!latest || String(latest.body || "").trim() !== notice) {
+        const row = {
+          id: crypto.randomUUID(),
+          created_at: new Date().toISOString(),
+          body: notice,
+          attachment: null,
+          attachments: [],
+          author: publicProfile(user),
+          saved: false,
+          reply_to: null,
+          forwarded: false,
+        };
+        store.direct_messages[thread.id] = [...messages, row];
+        writeStore(store);
+        notifyDirectChanged(thread.member_ids, thread.id);
+      }
+      return res.json({
+        token,
+        livekit_url: browserLivekitUrl(),
+        room_name: roomName,
+      });
+    } catch (err) {
+      console.error("direct video token failed", err.message);
+      return res.status(503).json({ detail: err.message || "Video call could not be started." });
+    }
   });
 
   // ---- clinic chat / analyser ----
@@ -2205,38 +2261,190 @@ export function mountStudentApiRoutes(app) {
   });
 
   // ---- evidence / research companion ----
-  app.get("/api/student/evidence/profile", (req, res) => {
-    const user = requireLocalStudent(req, res);
-    if (!user) return;
-    return res.json({
+  const evidenceSessions = new Map();
+
+  function evidenceProfileFor(user) {
+    return {
       full_name: user.full_name,
       institution: user.institution,
       course_year: user.course_year,
       interests: user.interests || [],
-    });
+    };
+  }
+
+  function serializeEvidenceSession(session) {
+    return {
+      id: session.id,
+      question: session.question,
+      profile: session.profile,
+      works: (session.works || []).map((work) => ({
+        openalex_id: work.openalex_id,
+        title: work.title,
+        year: work.year,
+        doi: work.doi,
+        landing_url: work.landing_url,
+        is_preprint: Boolean(work.is_preprint),
+      })),
+      claims: session.claims || [],
+      appraisal: session.appraisal || undefined,
+    };
+  }
+
+  function loadEvidenceSession(user, sessionId) {
+    const session = evidenceSessions.get(sessionId);
+    if (!session || session.user_id !== user.user_id) return null;
+    return session;
+  }
+
+  app.get("/api/student/evidence/profile", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    return res.json(evidenceProfileFor(user));
   });
 
   app.get("/api/student/evidence/sessions", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json({ sessions: [] });
+    const sessions = [...evidenceSessions.values()]
+      .filter((row) => row.user_id === user.user_id)
+      .map((row) => serializeEvidenceSession(row));
+    return res.json({ sessions });
   });
 
   app.post("/api/student/evidence/sessions", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.status(201).json({
+    const question = String(req.body?.question || "").trim();
+    if (!question) return res.status(400).json({ detail: "Enter a research question." });
+    if (question.length > 1000) return res.status(400).json({ detail: "Keep the question under 1000 characters." });
+    const session = {
       id: crypto.randomUUID(),
-      question: String(req.body?.question || ""),
-      profile: {
-        full_name: user.full_name,
-        institution: user.institution,
-        course_year: user.course_year,
-        interests: user.interests || [],
-      },
+      user_id: user.user_id,
+      question,
+      profile: evidenceProfileFor(user),
       works: [],
       claims: [],
-    });
+      appraisal: null,
+      created_at: new Date().toISOString(),
+    };
+    evidenceSessions.set(session.id, session);
+    return res.status(201).json(serializeEvidenceSession(session));
+  });
+
+  app.post("/api/student/evidence/sessions/:id/search", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const session = loadEvidenceSession(user, req.params.id);
+    if (!session) return res.status(404).json({ detail: "Evidence session not found." });
+    try {
+      const works = await searchEvidenceWorks(session.question, 8);
+      return res.json({ works: works.map((work) => ({
+        openalex_id: work.openalex_id,
+        title: work.title,
+        year: work.year,
+        doi: work.doi,
+        landing_url: work.landing_url,
+        is_preprint: Boolean(work.is_preprint),
+      })) });
+    } catch (err) {
+      console.error("openalex search failed", err.message);
+      const detail = err instanceof OpenAlexError ? err.message : "OpenAlex search failed.";
+      return res.status(err instanceof OpenAlexError ? 503 : 502).json({ detail });
+    }
+  });
+
+  app.post("/api/student/evidence/sessions/:id/works", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const session = loadEvidenceSession(user, req.params.id);
+    if (!session) return res.status(404).json({ detail: "Evidence session not found." });
+    const ids = Array.isArray(req.body?.openalex_ids) ? req.body.openalex_ids : [];
+    const attached = [];
+    try {
+      for (const raw of ids.slice(0, 5)) {
+        const text = String(raw || "").trim();
+        const pmid = text.match(/^PMID:(\d+)$/i);
+        const id = openalexKey(text) || (pmid ? `PMID:${pmid[1]}` : null);
+        if (!id) continue;
+        if (session.works.some((row) => row.openalex_id === id)) {
+          attached.push(session.works.find((row) => row.openalex_id === id));
+          continue;
+        }
+        const work = await getWork(id);
+        if (!work) continue;
+        session.works.push(work);
+        attached.push(work);
+      }
+      evidenceSessions.set(session.id, session);
+      return res.json(serializeEvidenceSession(session));
+    } catch (err) {
+      console.error("openalex attach failed", err.message);
+      const detail = err instanceof OpenAlexError ? err.message : "Could not attach OpenAlex papers.";
+      return res.status(503).json({ detail });
+    }
+  });
+
+  app.post("/api/student/evidence/sessions/:id/ask", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const session = loadEvidenceSession(user, req.params.id);
+    if (!session) return res.status(404).json({ detail: "Evidence session not found." });
+    const question = String(req.body?.question || "").trim();
+    if (!question) return res.status(400).json({ detail: "Enter a question about the selected papers." });
+    const keys = (Array.isArray(req.body?.openalex_ids) ? req.body.openalex_ids : [])
+      .map((id) => openalexKey(id))
+      .filter(Boolean);
+    const works = session.works.filter((work) => !keys.length || keys.includes(work.openalex_id));
+    if (!works.length) return res.status(400).json({ detail: "Select at least one OpenAlex paper first." });
+    const result = appraiseFromAbstracts(question, works);
+    session.claims = result.claims;
+    session.appraisal = result.appraisal;
+    evidenceSessions.set(session.id, session);
+    return res.json(serializeEvidenceSession(session));
+  });
+
+  app.post("/api/student/evidence/sessions/:id/pdf", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const session = loadEvidenceSession(user, req.params.id);
+    if (!session) return res.status(404).json({ detail: "Evidence session not found." });
+    // Multipart PDF extraction is limited on this deploy; keep the session usable.
+    return res.json(serializeEvidenceSession(session));
+  });
+
+  app.post("/api/student/evidence/sessions/:id/voice", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const session = loadEvidenceSession(user, req.params.id);
+    if (!session) return res.status(404).json({ detail: "Evidence session not found." });
+    if (!transcriptionConfigured()) {
+      return res.status(503).json({ detail: "Voice transcription is not configured. Set OPENAI_API_KEY on Render." });
+    }
+    try {
+      const upload = await readMultipartUpload(req);
+      if (!upload.file?.data) {
+        return res.status(400).json({ detail: "Send a multipart audio clip." });
+      }
+      const language = String(upload.fields?.language || "en");
+      const transcript = await transcribeClip(upload.file.data, { filename: upload.file.filename || "clip.webm", language });
+      const keys = String(upload.fields?.openalex_ids || "")
+        .split(",")
+        .map((id) => openalexKey(id))
+        .filter(Boolean);
+      const works = session.works.filter((work) => !keys.length || keys.includes(work.openalex_id));
+      const result = appraiseFromAbstracts(transcript, works.length ? works : session.works);
+      session.claims = result.claims;
+      session.appraisal = result.appraisal;
+      evidenceSessions.set(session.id, session);
+      return res.json({
+        transcript,
+        spoken_text: result.claims[0]?.text || transcript,
+        session: serializeEvidenceSession(session),
+      });
+    } catch (err) {
+      console.error("evidence voice failed", err.message);
+      return res.status(503).json({ detail: "Voice evidence check failed." });
+    }
   });
 
   app.get("/api/student/research-companion/timeline", (req, res) => {
@@ -2244,13 +2452,37 @@ export function mountStudentApiRoutes(app) {
     if (!user) return;
     const store = ensurePlatformChannels(readStore());
     if (!store.research_plans) store.research_plans = {};
+    if (!store.clinic_appointments) store.clinic_appointments = {};
     const plan = store.research_plans[user.user_id] || null;
+    const appointments = (store.clinic_appointments[user.user_id] || [])
+      .slice()
+      .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+    const upcoming = appointments.filter((row) => new Date(row.starts_at).getTime() >= Date.now() - 60_000);
+    const events = [
+      ...appointments.map((row) => ({
+        id: row.id,
+        kind: "appointment",
+        title: row.title,
+        detail: row.location || null,
+        occurs_at: row.starts_at,
+      })),
+    ];
+    if (plan?.approved && plan.next_run_at) {
+      events.push({
+        id: `report-${user.user_id}`,
+        kind: "report",
+        title: `${plan.specialty || "Specialty"} report`,
+        detail: "Scheduled specialty report",
+        occurs_at: plan.next_run_at,
+      });
+    }
+    events.sort((a, b) => String(a.occurs_at).localeCompare(String(b.occurs_at)));
     return res.json({
       plan,
       latest_brief: null,
       latest_report: null,
-      upcoming_appointments: [],
-      events: [],
+      upcoming_appointments: upcoming,
+      events,
     });
   });
 
@@ -2278,10 +2510,37 @@ export function mountStudentApiRoutes(app) {
     return res.json(plan);
   });
 
-  app.post("/api/student/research-companion/appointments", (req, res) => {
+  app.post("/api/student/research-companion/appointments", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.status(201).json({ ok: true });
+    const title = String(req.body?.title || "").trim();
+    const startsAt = String(req.body?.starts_at || "").trim();
+    const location = String(req.body?.location || "").trim() || null;
+    if (!title || !startsAt) {
+      return res.status(400).json({ detail: "Add a title and time for the clinic reminder." });
+    }
+    const when = new Date(startsAt);
+    if (Number.isNaN(when.getTime())) {
+      return res.status(400).json({ detail: "Use a valid calendar date and time." });
+    }
+    const store = ensurePlatformChannels(readStore());
+    if (!store.clinic_appointments) store.clinic_appointments = {};
+    const row = {
+      id: crypto.randomUUID(),
+      title: title.slice(0, 200),
+      starts_at: when.toISOString(),
+      location: location ? location.slice(0, 200) : null,
+      created_at: new Date().toISOString(),
+    };
+    store.clinic_appointments[user.user_id] = [...(store.clinic_appointments[user.user_id] || []), row].slice(-50);
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("clinic reminder save failed", err.message);
+      return res.status(503).json({ detail: "Could not save the clinic reminder." });
+    }
+    return res.status(201).json(row);
   });
 
   // ---- AVA ----
