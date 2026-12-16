@@ -263,13 +263,55 @@ function avaReply(text, tools = ["help"]) {
   };
 }
 
-async function llmReply(message, user) {
-  const key = process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || "";
+const FLASHCARD_COUNT = 8;
+const QUIZ_COUNT = 5;
+const STUDY_EXCERPT_CHARS = 12_000;
+const STUDY_SUPPORT_DISCLAIMER =
+  "Educational study aid only. Verify against your course materials before exams.";
+
+function openaiConfigured() {
+  return Boolean((process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || "").trim());
+}
+
+function openaiChatConfig() {
+  const key = (process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || "").trim();
   const base = (process.env.OPENAI_BASE_URL || process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(
     /\/$/,
     "",
   );
   const model = process.env.OPENAI_MODEL || process.env.LLM_MODEL || "gpt-4o-mini";
+  return { key, base, model };
+}
+
+async function openaiChatCompletion({ system, userContent, temperature = 0.35 }) {
+  const { key, base, model } = openaiChatConfig();
+  if (!key) return null;
+  const response = await fetch(`${base}/chat/completions`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${key}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      temperature,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: userContent },
+      ],
+    }),
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(detail.slice(0, 300) || `LLM HTTP ${response.status}`);
+  }
+  const data = await response.json();
+  return data?.choices?.[0]?.message?.content?.trim() || null;
+}
+
+async function llmReply(message, user) {
+  const { key, base, model } = openaiChatConfig();
   if (!key) return null;
 
   const response = await fetch(`${base}/chat/completions`, {
@@ -294,6 +336,138 @@ async function llmReply(message, user) {
   const data = await response.json();
   const text = data?.choices?.[0]?.message?.content?.trim();
   return text || null;
+}
+
+function parseJsonObject(text) {
+  let raw = String(text || "").trim();
+  if (raw.startsWith("```")) {
+    const lines = raw.split(/\r?\n/);
+    if (lines[0]?.startsWith("```")) lines.shift();
+    if (lines[lines.length - 1]?.trim().startsWith("```")) lines.pop();
+    raw = lines.join("\n").trim();
+  }
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("Study assistant returned unusable JSON.");
+  const snippet = raw.slice(start, end + 1).replace(/,(\s*[}\]])/g, "$1");
+  const data = JSON.parse(snippet);
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Study assistant returned unusable JSON.");
+  }
+  return data;
+}
+
+function cleanFlashcards(data) {
+  const cards = Array.isArray(data.cards) ? data.cards : [];
+  if (cards.length !== FLASHCARD_COUNT) {
+    throw new Error(`Expected ${FLASHCARD_COUNT} flashcards.`);
+  }
+  return cards.map((card) => {
+    const front = String(card?.front || "").replace(/\s+/g, " ").trim();
+    const back = String(card?.back || "").replace(/\s+/g, " ").trim();
+    const explanation = String(card?.explanation || "").replace(/\s+/g, " ").trim();
+    if (!front || !back || !explanation) throw new Error("Flashcard fields missing.");
+    return { front, back, explanation };
+  });
+}
+
+function cleanQuestions(data) {
+  const questions = Array.isArray(data.questions) ? data.questions : [];
+  if (questions.length !== QUIZ_COUNT) {
+    throw new Error(`Expected ${QUIZ_COUNT} quiz questions.`);
+  }
+  return questions.map((question) => {
+    const stem = String(question?.stem || "").replace(/\s+/g, " ").trim();
+    const rationale = String(question?.rationale || "").replace(/\s+/g, " ").trim();
+    const options = Array.isArray(question?.options) ? question.options : [];
+    const index = question?.correct_index;
+    if (
+      !stem ||
+      !rationale ||
+      options.length !== 4 ||
+      typeof index !== "number" ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index > 3
+    ) {
+      throw new Error("Quiz question fields missing.");
+    }
+    const labels = options.map((option) => String(option || "").replace(/\s+/g, " ").trim());
+    if (labels.some((label) => !label)) throw new Error("Quiz options missing.");
+    return { stem, options: labels, correct_index: index, rationale };
+  });
+}
+
+function publicStudyCards(deck) {
+  const cards = Array.isArray(deck.cards) ? deck.cards : [];
+  if (deck.kind === "flashcards") {
+    return cards.map((card) => ({
+      front: String(card.front || ""),
+      back: String(card.back || ""),
+      explanation: String(card.explanation || ""),
+    }));
+  }
+  return cards.map((card) => ({
+    stem: String(card.stem || ""),
+    options: Array.isArray(card.options) ? card.options.map((item) => String(item || "")) : [],
+  }));
+}
+
+function serializeStudyDeck(deck) {
+  return {
+    id: deck.id,
+    kind: deck.kind,
+    source: deck.source,
+    topic: deck.topic,
+    document_id: deck.document_id,
+    exam: deck.exam,
+    title: deck.title,
+    cards: publicStudyCards(deck),
+    latest_score: deck.latest_score,
+    missed: Array.isArray(deck.missed) ? deck.missed : [],
+    disclaimer: deck.disclaimer || STUDY_SUPPORT_DISCLAIMER,
+    created_at: deck.created_at,
+    updated_at: deck.updated_at,
+  };
+}
+
+async function generateStudyContent({ kind, material, exam }) {
+  const flashSystem =
+    "You write active-recall flashcards for a medical student from the supplied material only. " +
+    "Return one JSON object and nothing else. Keys: title, cards. " +
+    `cards must contain exactly ${FLASHCARD_COUNT} objects with keys front, back, and explanation. ` +
+    "Do not invent facts that are not supported by the material.";
+  const quizSystem =
+    "You write clinical vignette multiple-choice questions for a medical student from the supplied material only. " +
+    "Return one JSON object and nothing else. Keys: title, questions. " +
+    `questions must contain exactly ${QUIZ_COUNT} objects with keys stem, options, correct_index, and rationale. ` +
+    "options is an array of exactly 4 strings. correct_index is 0, 1, 2, or 3. " +
+    "Do not invent facts that are not supported by the material.";
+  const system = kind === "flashcards" ? flashSystem : quizSystem;
+  const examLine = exam ? `Exam style: ${exam}\n` : "";
+  const raw = await openaiChatCompletion({
+    system,
+    userContent: `${examLine}Material:\n${material}`,
+    temperature: 0.2,
+  });
+  if (!raw) return null;
+  let data = parseJsonObject(raw);
+  try {
+    const cards = kind === "flashcards" ? cleanFlashcards(data) : cleanQuestions(data);
+    const title = String(data.title || "").replace(/\s+/g, " ").trim();
+    return { title, cards };
+  } catch (firstError) {
+    const retry = await openaiChatCompletion({
+      system: "Return one valid JSON object and nothing else. Keep the same content.",
+      userContent: raw.slice(0, 6000),
+      temperature: 0,
+    });
+    if (!retry) throw firstError;
+    data = parseJsonObject(retry);
+    const cards = kind === "flashcards" ? cleanFlashcards(data) : cleanQuestions(data);
+    const title = String(data.title || "").replace(/\s+/g, " ").trim();
+    return { title, cards };
+  }
 }
 
 function elevenLabsLanguageCode(language) {
@@ -1703,35 +1877,101 @@ export function mountStudentApiRoutes(app) {
     return res.json({ decks });
   });
 
-  app.post("/api/student/study/decks", (req, res) => {
+  app.post("/api/student/study/decks", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const kind = String(req.body?.kind || "flashcards");
-    const topic = req.body?.topic || "Anatomy";
-    const now = new Date().toISOString();
-    const deck = {
-      id: crypto.randomUUID(),
-      user_id: user.user_id,
-      kind,
-      source: req.body?.document_id ? "document" : "topic",
-      topic,
-      document_id: req.body?.document_id || null,
-      exam: req.body?.exam || null,
-      title: `${topic} ${kind}`,
-      cards:
-        kind === "quiz"
-          ? [{ stem: `Which statement best describes ${topic}?`, options: ["A", "B", "C", "D"] }]
-          : [{ front: `Define ${topic}`, back: "Write the core definition.", explanation: "Keep it exam-ready." }],
-      latest_score: null,
-      missed: [],
-      disclaimer: "Educational deck scaffold. Full AI generation needs platform keys.",
-      created_at: now,
-      updated_at: now,
-    };
-    store.study_decks[deck.id] = deck;
-    writeStore(store);
-    return res.json({ accepted: true, notice: null, deck });
+    try {
+      const store = ensurePlatformChannels(readStore());
+      const kind = String(req.body?.kind || "").trim();
+      if (kind !== "flashcards" && kind !== "quiz") {
+        return res.status(400).json({ detail: "Choose flashcards or a quiz." });
+      }
+      const topic = String(req.body?.topic || "").replace(/\s+/g, " ").trim();
+      const documentId = String(req.body?.document_id || "").trim();
+      const exam = String(req.body?.exam || "").trim() || null;
+      if (Boolean(topic) === Boolean(documentId)) {
+        return res.status(400).json({ detail: "Choose a topic or one of your documents." });
+      }
+      if (kind === "quiz" && !exam) {
+        return res.status(400).json({ detail: "Choose a valid exam style." });
+      }
+      if (kind === "flashcards" && exam) {
+        return res.status(400).json({ detail: "Flashcards do not use an exam style." });
+      }
+
+      let material = topic;
+      let source = "topic";
+      let ownedDocumentId = null;
+      if (documentId) {
+        const doc = store.documents?.[documentId];
+        if (!doc || doc.user_id !== user.user_id) {
+          return res.status(404).json({ detail: "Document not found." });
+        }
+        material = String(doc.extracted_text || "").trim();
+        if (!material) {
+          return res.status(400).json({ detail: "This document has no text to study." });
+        }
+        source = "document";
+        ownedDocumentId = doc.id;
+        material = material.slice(0, STUDY_EXCERPT_CHARS);
+      }
+
+      let title = topic || "Study deck";
+      let cards = null;
+      let notice = null;
+
+      if (openaiConfigured()) {
+        const generated = await generateStudyContent({ kind, material, exam: kind === "quiz" ? exam : null });
+        if (!generated?.cards?.length) {
+          return res.status(502).json({ detail: "The study assistant returned an unusable response." });
+        }
+        title = generated.title || title;
+        cards = generated.cards;
+      } else {
+        notice = "Educational deck scaffold. Full AI generation needs OPENAI_API_KEY on the student portal.";
+        if (kind === "quiz") {
+          cards = Array.from({ length: QUIZ_COUNT }, (_, index) => ({
+            stem: `${index + 1}. Which statement best describes ${topic || "this topic"}?`,
+            options: ["Option A", "Option B", "Option C", "Option D"],
+            correct_index: 0,
+            rationale: "Connect platform AI keys to generate real vignette questions.",
+          }));
+        } else {
+          cards = Array.from({ length: FLASHCARD_COUNT }, (_, index) => ({
+            front: `${index + 1}. Key point about ${topic || "this topic"}`,
+            back: "Write the core definition from your notes.",
+            explanation: "Scaffold only — set OPENAI_API_KEY to generate a full deck.",
+          }));
+        }
+      }
+
+      const now = new Date().toISOString();
+      const deck = {
+        id: crypto.randomUUID(),
+        user_id: user.user_id,
+        kind,
+        source,
+        topic: source === "topic" ? topic : null,
+        document_id: ownedDocumentId,
+        exam: kind === "quiz" ? exam : null,
+        title: String(title).slice(0, 200),
+        cards,
+        latest_score: null,
+        missed: [],
+        disclaimer: STUDY_SUPPORT_DISCLAIMER,
+        created_at: now,
+        updated_at: now,
+      };
+      store.study_decks[deck.id] = deck;
+      writeStore(store);
+      console.log(
+        `study deck created user=${user.user_id} kind=${kind} cards=${cards.length} ai=${openaiConfigured()}`,
+      );
+      return res.json({ accepted: true, notice, deck: serializeStudyDeck(deck) });
+    } catch (err) {
+      console.error("study deck create failed", err.message);
+      return res.status(502).json({ detail: err.message || "The study assistant is unavailable." });
+    }
   });
 
   app.get("/api/student/study/decks/:deckId", (req, res) => {
@@ -1740,7 +1980,7 @@ export function mountStudentApiRoutes(app) {
     const store = ensurePlatformChannels(readStore());
     const deck = store.study_decks[req.params.deckId];
     if (!deck || deck.user_id !== user.user_id) return res.status(404).json({ detail: "Not found" });
-    return res.json(deck);
+    return res.json(serializeStudyDeck(deck));
   });
 
   app.delete("/api/student/study/decks/:deckId", (req, res) => {
@@ -1758,10 +1998,49 @@ export function mountStudentApiRoutes(app) {
     const store = ensurePlatformChannels(readStore());
     const deck = store.study_decks[req.params.deckId];
     if (!deck || deck.user_id !== user.user_id) return res.status(404).json({ detail: "Not found" });
-    deck.latest_score = { correct: 1, total: deck.cards?.length || 1 };
+    const cards = Array.isArray(deck.cards) ? deck.cards : [];
+    if (deck.kind === "flashcards") {
+      const marks = Array.isArray(req.body?.marks) ? req.body.marks : [];
+      const known = marks.filter((item) => item && item.known).length;
+      deck.latest_score = { correct: known, total: cards.length || marks.length || 0 };
+      deck.missed = marks
+        .filter((item) => item && !item.known)
+        .map((item) => {
+          const card = cards[item.index] || {};
+          return {
+            index: Number(item.index) || 0,
+            front: card.front || "",
+            back: card.back || "",
+            explanation: card.explanation || "",
+          };
+        });
+    } else {
+      const answers = Array.isArray(req.body?.answers) ? req.body.answers : [];
+      if (answers.length !== cards.length) {
+        return res.status(400).json({ detail: "Answer every question." });
+      }
+      let correct = 0;
+      const missed = [];
+      cards.forEach((card, index) => {
+        const selected = Number(answers[index]);
+        const expected = Number(card.correct_index);
+        if (selected === expected) correct += 1;
+        else {
+          missed.push({
+            index,
+            stem: card.stem || "",
+            selected,
+            correct_index: expected,
+            rationale: card.rationale || "",
+          });
+        }
+      });
+      deck.latest_score = { correct, total: cards.length };
+      deck.missed = missed;
+    }
     deck.updated_at = new Date().toISOString();
     writeStore(store);
-    return res.json(deck);
+    return res.json(serializeStudyDeck(deck));
   });
 
   // ---- anatomy ----
