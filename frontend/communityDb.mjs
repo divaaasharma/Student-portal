@@ -8,6 +8,7 @@ const { Pool } = pg;
 
 let pool;
 let ready;
+let storeReady;
 
 function connectionString() {
   return (process.env.DATABASE_URL || process.env.POSTGRES_URL || "").trim();
@@ -28,6 +29,39 @@ function getPool() {
     });
   }
   return pool;
+}
+
+export async function loadAccountDocument() {
+  const db = getPool();
+  if (!db) return null;
+  if (!storeReady) {
+    storeReady = db.query(`
+      CREATE TABLE IF NOT EXISTS student_portal_store (
+        id integer PRIMARY KEY,
+        document jsonb NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )
+    `);
+  }
+  await storeReady;
+  const result = await db.query(
+    "SELECT document FROM student_portal_store WHERE id = 1",
+  );
+  return result.rows[0]?.document || null;
+}
+
+export async function saveAccountDocument(document) {
+  const db = getPool();
+  if (!db) return false;
+  await loadAccountDocument();
+  await db.query(
+    `INSERT INTO student_portal_store (id, document, updated_at)
+     VALUES (1, $1::jsonb, now())
+     ON CONFLICT (id) DO UPDATE
+     SET document = EXCLUDED.document, updated_at = now()`,
+    [JSON.stringify(document)],
+  );
+  return true;
 }
 
 export async function ensureCommunityDb() {

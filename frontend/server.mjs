@@ -13,6 +13,8 @@ import {
   createSession,
   createStudent,
   destroySession,
+  flushStore,
+  initStore,
   loginPayload,
   userFromSession,
 } from "./studentStore.mjs";
@@ -33,6 +35,7 @@ app.get("/api/student-portal/health", (_req, res) => {
     ok: true,
     service: "dkai-student-portal",
     student_api: "local",
+    accounts: process.env.DATABASE_URL || process.env.POSTGRES_URL ? "postgres" : "file",
     upstream,
   });
 });
@@ -84,7 +87,7 @@ async function forwardJson(req, res, upstreamPath) {
   }
 }
 
-app.post("/auth/register/student", express.json({ limit: "1mb" }), (req, res) => {
+app.post("/auth/register/student", express.json({ limit: "1mb" }), async (req, res) => {
   try {
     const body = req.body || {};
     const user = createStudent({
@@ -95,6 +98,7 @@ app.post("/auth/register/student", express.json({ limit: "1mb" }), (req, res) =>
       course_year: body.course_year,
       interests: body.interests,
     });
+    await flushStore();
     res.status(201).json({
       message: "Student registered successfully. You can sign in now.",
       user_id: user.user_id,
@@ -105,7 +109,10 @@ app.post("/auth/register/student", express.json({ limit: "1mb" }), (req, res) =>
       email_verified: true,
     });
   } catch (err) {
-    res.status(err.status || 500).json({ detail: err.message || "Registration failed." });
+    if (!err.status) console.error("student register failed", err.message);
+    res.status(err.status || 500).json({
+      detail: err.status ? err.message : "Could not save the student account.",
+    });
   }
 });
 
@@ -115,6 +122,12 @@ app.post("/auth/login", express.json({ limit: "1mb" }), async (req, res) => {
   const local = authenticateStudent(email, password);
   if (local) {
     const token = createSession(local.user_id);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("student session save failed", err.message);
+      return res.status(503).json({ detail: "Account database is unavailable. Try again." });
+    }
     setSessionCookie(res, token);
     return res.json(loginPayload(local));
   }
@@ -125,6 +138,11 @@ app.post("/auth/logout", express.json({ limit: "1mb" }), async (req, res) => {
   const token = req.cookies?.[SESSION_COOKIE];
   if (token) {
     destroySession(token);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("student session save failed", err.message);
+    }
     clearSessionCookie(res);
     return res.json({ ok: true });
   }
@@ -195,6 +213,13 @@ app.get("*", (_req, res) => {
   res.sendFile(path.join(dist, "index.html"));
 });
 
-app.listen(port, "0.0.0.0", () => {
-  console.log(`Student portal listening on :${port} (local /api/student) → ${upstream}`);
-});
+initStore()
+  .then(() => {
+    app.listen(port, "0.0.0.0", () => {
+      console.log(`Student portal listening on :${port} (local /api/student) → ${upstream}`);
+    });
+  })
+  .catch((err) => {
+    console.error("student account database failed to open", err.message);
+    process.exit(1);
+  });

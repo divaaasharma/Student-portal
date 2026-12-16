@@ -6,28 +6,73 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
+import { communityDbEnabled, loadAccountDocument, saveAccountDocument } from "./communityDb.mjs";
 
 const dataDir = process.env.STUDENT_DATA_DIR || path.join(process.cwd(), ".data");
 const storePath = path.join(dataDir, "students.json");
 
-function ensureStore() {
-  fs.mkdirSync(dataDir, { recursive: true });
-  if (!fs.existsSync(storePath)) {
-    fs.writeFileSync(storePath, JSON.stringify({ users: {}, sessions: {} }, null, 2));
+let memory = null;
+let persistChain = Promise.resolve();
+
+function emptyStore() {
+  return { users: {}, sessions: {} };
+}
+
+function normalize(data) {
+  const store = data && typeof data === "object" ? data : emptyStore();
+  if (!store.users) store.users = {};
+  if (!store.sessions) store.sessions = {};
+  return store;
+}
+
+function readFileStore() {
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    if (!fs.existsSync(storePath)) return emptyStore();
+    return normalize(JSON.parse(fs.readFileSync(storePath, "utf8")));
+  } catch (err) {
+    console.error("student file store unreadable", err.message);
+    return emptyStore();
   }
 }
 
+export async function initStore() {
+  if (communityDbEnabled()) {
+    const saved = await loadAccountDocument();
+    const fileStore = readFileStore();
+    const savedUsers = saved && typeof saved === "object" ? Object.keys(saved.users || {}).length : 0;
+    const fileUsers = Object.keys(fileStore.users || {}).length;
+    memory = normalize(savedUsers > 0 ? saved : fileUsers > 0 ? fileStore : saved || fileStore);
+    if (savedUsers === 0 && fileUsers > 0) {
+      await saveAccountDocument(memory);
+    }
+    console.log(`student accounts: postgres (${Object.keys(memory.users).length} saved)`);
+    return;
+  }
+  memory = readFileStore();
+  console.log(`student accounts: file (${Object.keys(memory.users).length} saved)`);
+}
+
 export function readStore() {
-  ensureStore();
-  const data = JSON.parse(fs.readFileSync(storePath, "utf8"));
-  if (!data.users) data.users = {};
-  if (!data.sessions) data.sessions = {};
-  return data;
+  if (!memory) memory = emptyStore();
+  return memory;
 }
 
 export function writeStore(data) {
-  ensureStore();
-  fs.writeFileSync(storePath, JSON.stringify(data, null, 2));
+  memory = normalize(data);
+  if (communityDbEnabled()) {
+    const snapshot = memory;
+    persistChain = persistChain
+      .catch(() => {})
+      .then(() => saveAccountDocument(snapshot));
+    return;
+  }
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(storePath, JSON.stringify(memory, null, 2));
+}
+
+export function flushStore() {
+  return persistChain;
 }
 
 export function findUserByEmail(email) {
