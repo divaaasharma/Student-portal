@@ -377,6 +377,13 @@ const DocumentAnalyser: React.FC = () => {
       setError("Select at least one source.");
       return;
     }
+    const emptyDocs = selectedDocs.filter((document) => !document.byte_size);
+    if (emptyDocs.length > 0) {
+      setError(
+        `Re-upload ${emptyDocs.map((document) => document.filename).join(", ")} — these sources are empty (0 B) from before analyser uploads were enabled.`,
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     const userTurn: ChatTurn = {
@@ -505,8 +512,10 @@ const DocumentAnalyser: React.FC = () => {
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium text-[var(--sp-ink)]">{document.filename}</span>
                     <span className="flex items-center gap-1 text-xs text-[var(--sp-ink-soft)]">
-                      <Check size={12} className="text-emerald-600" />
-                      Ready
+                      {document.byte_size ? (
+                        <Check size={12} className="text-emerald-600" />
+                      ) : null}
+                      {document.byte_size ? "Ready" : "Re-upload needed"}
                       {document.page_count ? ` · ${document.page_count} pages` : ""}
                       {` · ${formatBytes(document.byte_size)}`}
                     </span>
