@@ -137,10 +137,14 @@ Dashboard: https://dashboard.render.com/web/srv-dcgjadbncjis7391qts0
 
 | Key | Purpose |
 |-----|---------|
-| `OPENAI_API_KEY` | Richer AVA / anatomy answers + cloud TTS (`shimmer`) |
+| `ELEVENLABS_API_KEY` | **Preferred** natural TTS (Rachel / Sarah / Jessica / Bella, or a cloned voice) |
+| `ELEVENLABS_VOICE_NAME` | `rachel` (default), `sarah`, `jessica`, or `bella` |
+| `ELEVENLABS_VOICE_ID` | Optional raw ElevenLabs voice id (overrides name preset) |
+| `ELEVENLABS_MODEL_ID` | Optional model (default `eleven_turbo_v2_5`) |
+| `OPENAI_API_KEY` | Richer AVA / anatomy answers + TTS fallback (`shimmer`) |
 | `AVA_SYSTEM_PROMPT` | Full Ava prompt override (`{{name}}`, `{{institution}}`, `{{course_year}}`, `{{interests}}`, `{{voice_name}}`) |
 | `AVA_TONE_PROMPT` | Extra tone lines |
-| `AVA_TTS_VOICE` | OpenAI TTS voice (default `shimmer`) |
+| `AVA_TTS_VOICE` | OpenAI TTS fallback voice (default `shimmer`) |
 | `AVA_TTS_MODEL` | OpenAI TTS model (default `tts-1-hd`) |
 | `AVA_VOICE_NAME` | Spoken name (default `Ava`) |
 | `API_UPSTREAM` | Non-student platform routes (default `https://health.dkaitech.com`) |

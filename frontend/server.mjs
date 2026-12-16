@@ -31,11 +31,19 @@ const app = express();
 app.use(cookieParser());
 
 app.get("/api/student-portal/health", (_req, res) => {
+  const eleven = Boolean((process.env.ELEVENLABS_API_KEY || "").trim());
+  const openai = Boolean((process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || "").trim());
   res.json({
     ok: true,
     service: "dkai-student-portal",
     student_api: "local",
     accounts: process.env.DATABASE_URL || process.env.POSTGRES_URL ? "postgres" : "file",
+    tts: {
+      elevenlabs: eleven,
+      openai,
+      preferred: eleven ? "elevenlabs" : openai ? "openai" : "browser",
+      voice_name: (process.env.ELEVENLABS_VOICE_NAME || "rachel").trim().toLowerCase(),
+    },
     upstream,
   });
 });

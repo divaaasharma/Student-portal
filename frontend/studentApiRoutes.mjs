@@ -24,7 +24,10 @@ import {
   AVA_TTS_MODEL,
   AVA_TTS_VOICE,
   AVA_VOICE_NAME,
+  ELEVENLABS_MODEL_ID,
   avaSystemPrompt,
+  elevenLabsConfigured,
+  resolveElevenLabsVoice,
   sweetenLocalText,
 } from "./avaPersona.mjs";
 
@@ -270,6 +273,37 @@ async function llmReply(message, user) {
   return text || null;
 }
 
+async function elevenLabsTtsAudio(text) {
+  const key = (process.env.ELEVENLABS_API_KEY || "").trim();
+  if (!key) return null;
+  const voice = resolveElevenLabsVoice();
+  const base = (process.env.ELEVENLABS_API_BASE_URL || "https://api.elevenlabs.io").replace(/\/$/, "");
+  const response = await fetch(`${base}/v1/text-to-speech/${encodeURIComponent(voice.id)}`, {
+    method: "POST",
+    headers: {
+      "xi-api-key": key,
+      accept: "audio/mpeg",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      text: String(text || "").slice(0, 5000),
+      model_id: ELEVENLABS_MODEL_ID,
+      voice_settings: {
+        stability: Number(process.env.ELEVENLABS_STABILITY || 0.45) || 0.45,
+        similarity_boost: Number(process.env.ELEVENLABS_SIMILARITY || 0.75) || 0.75,
+        style: Number(process.env.ELEVENLABS_STYLE || 0) || 0,
+        use_speaker_boost: true,
+      },
+    }),
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(detail.slice(0, 300) || `ElevenLabs TTS HTTP ${response.status}`);
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  return buffer.length ? { audio: buffer, voice } : null;
+}
+
 async function openaiTtsAudio(text) {
   const key = process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || "";
   const base = (process.env.OPENAI_BASE_URL || process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(
@@ -297,6 +331,28 @@ async function openaiTtsAudio(text) {
   }
   const buffer = Buffer.from(await response.arrayBuffer());
   return buffer.length ? buffer : null;
+}
+
+async function synthesizeAvaSpeech(text) {
+  if (elevenLabsConfigured()) {
+    try {
+      const result = await elevenLabsTtsAudio(text);
+      if (result?.audio) {
+        return {
+          audio: result.audio,
+          provider: "elevenlabs",
+          voice: result.voice.label || result.voice.name,
+        };
+      }
+    } catch (err) {
+      console.error("elevenlabs tts failed; trying OpenAI fallback", err.message);
+    }
+  }
+  const openai = await openaiTtsAudio(text);
+  if (openai) {
+    return { audio: openai, provider: "openai", voice: AVA_TTS_VOICE };
+  }
+  return null;
 }
 
 function localAssistantReply(message, user) {
@@ -1765,18 +1821,24 @@ export function mountStudentApiRoutes(app) {
       return res.status(400).json({ detail: "Nothing to speak." });
     }
     try {
-      const audio = await openaiTtsAudio(text);
-      if (!audio) {
-        // No API key — frontend falls back to sweet browser female synthesis.
+      const spoken = await synthesizeAvaSpeech(text);
+      if (!spoken?.audio) {
+        // No cloud key — frontend falls back to browser female synthesis.
         return res.status(501).json({
-          detail: "Set OPENAI_API_KEY for cloud TTS, or use browser voice playback.",
-          voice: AVA_TTS_VOICE,
+          detail:
+            "Set ELEVENLABS_API_KEY (preferred) or OPENAI_API_KEY for cloud TTS, or use browser voice playback.",
+          voice: elevenLabsConfigured() ? resolveElevenLabsVoice().label : AVA_TTS_VOICE,
+          providers: {
+            elevenlabs: elevenLabsConfigured(),
+            openai: Boolean((process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || "").trim()),
+          },
         });
       }
       res.setHeader("Content-Type", "audio/mpeg");
       res.setHeader("Cache-Control", "no-store");
-      res.setHeader("X-Ava-Voice", AVA_TTS_VOICE);
-      return res.send(audio);
+      res.setHeader("X-Ava-Voice", spoken.voice);
+      res.setHeader("X-Ava-TTS-Provider", spoken.provider);
+      return res.send(spoken.audio);
     } catch (err) {
       console.error("assistant speak failed", err.message);
       return res.status(502).json({ detail: "Voice playback is unavailable right now." });

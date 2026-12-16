@@ -27,10 +27,17 @@ services:
       # Leave empty so the browser calls same-origin /auth and /api.
       - key: REACT_APP_API_URL
         value: ""
-      # Optional: enable richer AVA / anatomy answers + sweet female cloud TTS
+      # Optional: enable richer AVA / anatomy answers + cloud TTS
       - key: OPENAI_API_KEY
         sync: false
-      # Tone / voice (override without redeploying code)
+      # Preferred natural TTS (Rachel / Sarah / Jessica / Bella, or a cloned voice id)
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      - key: ELEVENLABS_VOICE_NAME
+        value: rachel
+      # Optional: ELEVENLABS_VOICE_ID=<cloned-or-custom-id> overrides ELEVENLABS_VOICE_NAME
+      # Optional: ELEVENLABS_MODEL_ID=eleven_turbo_v2_5
+      # Tone / OpenAI fallback voice (used when ElevenLabs is unset)
       - key: AVA_VOICE_NAME
         value: Ava
       - key: AVA_TTS_VOICE

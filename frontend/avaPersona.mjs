@@ -2,18 +2,50 @@
  * AVA voice + chat persona.
  *
  * Customize on Render without a code change:
- *   AVA_SYSTEM_PROMPT  — full system prompt override
- *   AVA_TONE_PROMPT    — extra tone instructions appended to the default prompt
- *   AVA_VOICE_NAME     — display name (default "Ava")
- *   AVA_TTS_VOICE      — OpenAI TTS voice: shimmer | nova | alloy | …
- *   AVA_TTS_MODEL      — OpenAI TTS model (default tts-1-hd)
+ *   AVA_SYSTEM_PROMPT     — full system prompt override
+ *   AVA_TONE_PROMPT       — extra tone instructions appended to the default prompt
+ *   AVA_VOICE_NAME        — display name (default "Ava")
+ *   ELEVENLABS_API_KEY    — preferred natural TTS (Rachel / Sarah / Jessica / Bella, or clone)
+ *   ELEVENLABS_VOICE_NAME — rachel | sarah | jessica | bella (default rachel)
+ *   ELEVENLABS_VOICE_ID   — raw ElevenLabs voice id (overrides the name preset)
+ *   ELEVENLABS_MODEL_ID   — default eleven_turbo_v2_5
+ *   AVA_TTS_VOICE         — OpenAI TTS fallback: shimmer | nova | alloy | …
+ *   AVA_TTS_MODEL         — OpenAI TTS model (default tts-1-hd)
  */
 
 export const AVA_VOICE_NAME = (process.env.AVA_VOICE_NAME || "Ava").trim() || "Ava";
 
-/** Soft, sweet female OpenAI TTS voice. Override with AVA_TTS_VOICE. */
+/** Soft, sweet female OpenAI TTS fallback. Override with AVA_TTS_VOICE. */
 export const AVA_TTS_VOICE = (process.env.AVA_TTS_VOICE || "shimmer").trim() || "shimmer";
 export const AVA_TTS_MODEL = (process.env.AVA_TTS_MODEL || "tts-1-hd").trim() || "tts-1-hd";
+
+/**
+ * Premade ElevenLabs female voices commonly used for warm assistants.
+ * Override any of these with ELEVENLABS_VOICE_ID for a cloned/custom voice.
+ */
+export const ELEVENLABS_VOICE_PRESETS = {
+  rachel: { id: "21m00Tcm4TlvDq8ikWAM", label: "Rachel" },
+  sarah: { id: "EXAVITQu7ur1fxvvHjZV", label: "Sarah" },
+  jessica: { id: "cgSgspJ2msmBaCrS9C5A", label: "Jessica" },
+  bella: { id: "jBpfuIE2acCO8z3wKNLl", label: "Bella" },
+};
+
+export const ELEVENLABS_MODEL_ID =
+  (process.env.ELEVENLABS_MODEL_ID || "eleven_turbo_v2_5").trim() || "eleven_turbo_v2_5";
+
+export function elevenLabsConfigured() {
+  return Boolean((process.env.ELEVENLABS_API_KEY || "").trim());
+}
+
+export function resolveElevenLabsVoice() {
+  const rawId = (process.env.ELEVENLABS_VOICE_ID || "").trim();
+  if (rawId) {
+    return { id: rawId, label: "custom", name: "custom" };
+  }
+  const name = (process.env.ELEVENLABS_VOICE_NAME || "rachel").trim().toLowerCase();
+  const preset = ELEVENLABS_VOICE_PRESETS[name] || ELEVENLABS_VOICE_PRESETS.rachel;
+  return { id: preset.id, label: preset.label, name };
+}
 
 const DEFAULT_TONE = [
   `You speak as ${AVA_VOICE_NAME}, a warm, sweet, gently encouraging female study companion.`,
@@ -54,7 +86,5 @@ export function avaSystemPrompt(user) {
 }
 
 export function sweetenLocalText(text) {
-  // Local replies are authored in Ava's sweet tone already; keep a single trim hook
-  // so callers can stay consistent if we add light polish later.
   return String(text || "").trim();
 }
