@@ -36,6 +36,7 @@ import {
   notifyDirectChanged,
   notifyRoomChanged,
 } from "./studentRealtime.mjs";
+import { runMedicalSearch } from "./medicalSearch.mjs";
 import {
   deleteAnalyserStored,
   excerptFromUpload,
@@ -1405,6 +1406,13 @@ export function mountStudentApiRoutes(app) {
     const question = String(req.body?.question || "").trim();
     if (!question) return res.status(400).json({ detail: "Enter a question." });
     if (question.length > 2000) return res.status(400).json({ detail: "That question is too long." });
+    // Legacy stub uploads were saved as 0-byte placeholders with no extractable text.
+    if (!Number(doc.byte_size) || (!(doc.extracted_text || "").trim() && doc.kind !== "image")) {
+      return res.status(409).json({
+        detail:
+          "This source was uploaded before document analysis was enabled (0 B). Delete it, re-upload the file, then ask again.",
+      });
+    }
     try {
       let imageBytes = null;
       if (doc.kind === "image") {
@@ -1447,25 +1455,16 @@ export function mountStudentApiRoutes(app) {
   });
 
   // ---- search / cases / research / study ----
-  app.post("/api/student/search", (req, res) => {
+  app.post("/api/student/search", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const query = String(req.body?.query || "").trim();
-    return res.json({
-      accepted: Boolean(query),
-      notice: query
-        ? "Live medical search needs the platform API keys. AVA can still help with study framing."
-        : "Enter a medical search query.",
-      query,
-      answers: query
-        ? [
-            {
-              point: `Study angle for “${query}”: define the term, name the key mechanism, and one exam pearl.`,
-              source: { title: "DKAI Student Portal", url: "https://dkaitech.com", published: null },
-            },
-          ]
-        : [],
-    });
+    try {
+      const payload = await runMedicalSearch(req.body?.query);
+      return res.json(payload);
+    } catch (err) {
+      console.error("medical search failed", err.message);
+      return res.status(503).json({ detail: "Medical search is unavailable right now." });
+    }
   });
 
   app.get("/api/student/cases", (req, res) => {

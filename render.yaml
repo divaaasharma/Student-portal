@@ -32,6 +32,12 @@ services:
         sync: false
       - key: OPENAI_MODEL
         value: gpt-4o-mini
+      # Optional: broaden medical search beyond PubMed (allowlisted domains only)
+      - key: TAVILY_API_KEY
+        sync: false
+      # NCBI E-utilities contact — PubMed citations work without a paid key
+      - key: NCBI_EMAIL
+        value: student-portal@dkaitech.com
       # Preferred natural TTS (Rachel / Sarah / Jessica / Bella, or a cloned voice id)
       - key: ELEVENLABS_API_KEY
         sync: false
