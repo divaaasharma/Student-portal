@@ -2,7 +2,6 @@ import React from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import {
   Bone,
-  BookOpen,
   FileSearch,
   GraduationCap,
   LayoutDashboard,
@@ -32,9 +31,8 @@ const ITEMS: Array<{
   { id: "community", label: "Communities", icon: <MessagesSquare size={16} /> },
   { id: "messages", label: "Personal Chats", icon: <UserRound size={16} /> },
   { id: "analyser", label: "AI Document Analyser", icon: <FileSearch size={16} /> },
-  { id: "search", label: "AI Medical Search", icon: <Search size={16} /> },
   { id: "cases", label: "Clinical Cases", icon: <Stethoscope size={16} /> },
-  { id: "research", label: "Research", icon: <BookOpen size={16} /> },
+  { id: "research", label: "AI Medical Research", icon: <Search size={16} /> },
   { id: "study", label: "Study", icon: <GraduationCap size={16} /> },
   { id: "anatomy", label: "Anatomy", icon: <Bone size={16} /> },
   { id: "settings", label: "Settings", icon: <Settings size={16} /> },

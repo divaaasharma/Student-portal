@@ -16,6 +16,8 @@ import {
 import { relativeTime } from "../ui/format";
 import { card } from "../ui/tokens";
 import EvidenceCore from "./EvidenceCore";
+import MedicalSearch from "./MedicalSearch";
+
 const field =
   "w-full min-w-0 rounded-xl border border-[var(--sp-line)] bg-[var(--sp-surface)] px-3 py-2.5 text-base text-[var(--sp-ink)] outline-none";
 
@@ -121,9 +123,10 @@ const ResearchAssistant: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <MedicalSearch />
       <EvidenceCore />
       <section className={`${card} p-5 sm:p-6`}>
-        <p className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--sp-action)]">Smart Research Assistant</p>
+        <p className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--sp-action)]">AI Medical Research</p>
         <h2 className="mt-2 text-2xl font-semibold text-[var(--sp-ink)]">Cited research briefs</h2>
         <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--sp-ink-soft)]">
           Claims are kept only when their citation was retrieved from a medical source.

@@ -6,7 +6,6 @@ import AnatomyExplorer from "./components/AnatomyExplorer";
 import ClinicalCases from "./components/ClinicalCases";
 import DocumentAnalyser from "./components/DocumentAnalyser";
 import Community from "./components/community/Community";
-import MedicalSearch from "./components/MedicalSearch";
 import PersonalChats from "./components/PersonalChats";
 import ResearchAssistant from "./components/ResearchAssistant";
 import StudyAssistant from "./components/StudyAssistant";
@@ -22,14 +21,19 @@ import { SidebarResizeHandle } from "./ui/SidebarResizeHandle";
 import { portalThemeStyle } from "./ui/tokens";
 import { LEFT_SIDEBAR_LIMITS, LEFT_SIDEBAR_WIDTH_KEY, useResizablePanel } from "./ui/useResizablePanel";
 
+const SearchToResearch: React.FC = () => {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: STUDENT_PATHS.research, search }} replace />;
+};
+
 const SECTION_TITLES: Record<string, string> = {
   [STUDENT_PATHS.dashboard]: "Dashboard",
   [STUDENT_PATHS.community]: "Community",
   [STUDENT_PATHS.messages]: "Personal Chats",
   [STUDENT_PATHS.analyser]: "AI Document Analyser",
-  [STUDENT_PATHS.search]: "AI Medical Search",
+  [STUDENT_PATHS.search]: "AI Medical Research",
   [STUDENT_PATHS.cases]: "Clinical Case Simulator",
-  [STUDENT_PATHS.research]: "Smart Research Assistant",
+  [STUDENT_PATHS.research]: "AI Medical Research",
   [STUDENT_PATHS.study]: "Personal Study Assistant",
   [STUDENT_PATHS.anatomy]: "Interactive 3D Anatomy",
   [STUDENT_PATHS.assistant]: "AI Voice Assistant",
@@ -151,7 +155,7 @@ const StudentPortalFrame: React.FC = () => {
             <Route path="chat" element={<Navigate to={STUDENT_PATHS.community} replace />} />
             <Route path="messages" element={<PersonalChats />} />
             <Route path="analyser" element={<DocumentAnalyser />} />
-            <Route path="search" element={<MedicalSearch />} />
+            <Route path="search" element={<SearchToResearch />} />
             <Route path="cases" element={<ClinicalCases />} />
             <Route path="research" element={<ResearchAssistant />} />
             <Route path="study" element={<StudyAssistant />} />

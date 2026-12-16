@@ -52,7 +52,7 @@ const MedicalSearch: React.FC = () => {
     <section className="space-y-4">
       <div className={`${card} p-5 sm:p-8`}>
         <div className="mx-auto max-w-2xl text-center">
-          <p className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--sp-action)]">AI Medical Search</p>
+          <p className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--sp-action)]">AI Medical Research</p>
           <h2 className="mt-2 text-2xl font-semibold text-[var(--sp-ink)]">Evidence-based study search</h2>
           <p className="mt-3 inline-flex items-center gap-2 rounded-full bg-[var(--sp-action-soft)] px-3 py-1 text-xs font-semibold text-[var(--sp-action-soft-ink)]">
             <ShieldCheck size={14} />

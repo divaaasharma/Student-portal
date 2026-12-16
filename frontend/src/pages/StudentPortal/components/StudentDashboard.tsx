@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Bone, BookOpen, FileSearch, GraduationCap, MessagesSquare, Search, Stethoscope, UserRound } from "lucide-react";
+import { Bone, FileSearch, GraduationCap, MessagesSquare, Search, Stethoscope, UserRound } from "lucide-react";
 import { fetchAnalyserDocuments, fetchStudentWorkspace } from "../../../api/student";
 import { STUDENT_WORKSPACE_TITLE, type StudentAnalyserDocument, type StudentWorkspace } from "../types";
 import { STUDENT_PATHS } from "../routes";
@@ -28,12 +28,6 @@ const ACTIONS = [
     icon: <FileSearch size={18} />,
   },
   {
-    to: STUDENT_PATHS.search,
-    title: "AI Medical Search",
-    detail: "Evidence-based answers with verified citations",
-    icon: <Search size={18} />,
-  },
-  {
     to: STUDENT_PATHS.cases,
     title: "Clinical Case Simulator",
     detail: "Practice a case from the opening through the debrief",
@@ -41,9 +35,9 @@ const ACTIONS = [
   },
   {
     to: STUDENT_PATHS.research,
-    title: "Smart Research Assistant",
-    detail: "Synthesize literature or draft a protocol from cited sources",
-    icon: <BookOpen size={18} />,
+    title: "AI Medical Research",
+    detail: "Evidence-based study search plus cited research briefs",
+    icon: <Search size={18} />,
   },
   {
     to: STUDENT_PATHS.study,
@@ -187,7 +181,7 @@ const StudentDashboard: React.FC = () => {
             {TIPS.map((tip) => (
               <li key={tip.q}>
                 <Link
-                  to={`${STUDENT_PATHS.search}?q=${encodeURIComponent(tip.q)}`}
+                  to={`${STUDENT_PATHS.research}?q=${encodeURIComponent(tip.q)}`}
                   className="block rounded-xl bg-[var(--sp-bg)] px-3 py-2 text-sm font-medium text-[var(--sp-ink)] hover:bg-[var(--sp-action-soft)]"
                 >
                   {tip.label}
