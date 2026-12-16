@@ -773,8 +773,6 @@ export async function askEvidenceByVoice(
   return response.data;
 }
 
-export type ResearchCompanionTimeline = {
-  plan: { specialty: string; cadence_days: number; approved: boolean; voice_opt_in: boolean; next_run_at: string | null };
   latest_report: {
     id: string;
     specialty: string;
@@ -790,20 +788,7 @@ export type ResearchCompanionTimeline = {
   events: Array<{ id: string; kind: string; title: string; detail: string | null; occurs_at: string }>;
 };
 
-export async function fetchResearchCompanion(): Promise<ResearchCompanionTimeline> {
-  const response = await apiClient.get<ResearchCompanionTimeline>("/api/student/research-companion/timeline");
-  return response.data;
-}
 
-export async function saveResearchPlan(payload: {
-  specialty: string;
-  cadence_days: number;
-  voice_opt_in: boolean;
-  approved: boolean;
-}): Promise<ResearchCompanionTimeline["plan"]> {
-  const response = await apiClient.put("/api/student/research-companion/plan", payload);
-  return response.data;
-}
 
 export async function addClinicReminder(payload: { title: string; starts_at: string; location?: string }): Promise<void> {
   await apiClient.post("/api/student/research-companion/appointments", payload);
