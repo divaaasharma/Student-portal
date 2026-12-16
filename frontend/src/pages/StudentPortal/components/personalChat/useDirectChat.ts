@@ -97,6 +97,11 @@ export function useDirectChat(accountId: string | undefined, activeId: string | 
     setThreads((rows) => [thread, ...rows.filter((row) => row.id !== thread.id)]);
     refreshThreads();
   }, [refreshThreads]);
+  const forget = useCallback((threadId: string) => {
+    setThreads((rows) => rows.filter((row) => row.id !== threadId));
+    setSnapshot((current) => (current?.id === threadId ? null : current));
+    refreshThreads();
+  }, [refreshThreads]);
   const emit = useCallback((id: string, active: boolean) => {
     if (socket.current?.readyState !== WebSocket.OPEN) return false;
     try {
@@ -230,7 +235,7 @@ export function useDirectChat(accountId: string | undefined, activeId: string | 
     return { online: !!expiry && Date.parse(expiry) > now, seen };
   };
   return {
-    threads, remember, refresh, resetConversation, typing, stopTyping, presenceFor,
+    threads, remember, forget, refresh, resetConversation, typing, stopTyping, presenceFor,
     isTyping: (id: string, peerId: string) => (typers[typingKey(id, peerId)] ?? 0) > now,
     conversation: snapshot?.id === activeId ? snapshot?.data ?? empty : empty,
     loaded: snapshot?.id === activeId,

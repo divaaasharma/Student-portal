@@ -436,6 +436,11 @@ export async function deleteDirectMessage(threadId: string, messageId: string): 
   );
 }
 
+/** Remove this personal chat from the current student's list (hide for me). */
+export async function deleteDirectThread(threadId: string): Promise<void> {
+  await apiClient.delete(directPath(threadId));
+}
+
 export async function startDirectVideoCall(threadId: string): Promise<{
   token: string;
   livekitUrl: string;

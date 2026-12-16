@@ -2,11 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   ArrowLeft, Check, CheckCheck, Copy, Ellipsis, Forward, Moon, Pin, PinOff, Reply, Sun, Trash2, Video,
 } from "lucide-react";
-import { deleteDirectMessage, setDirectPin, startDirectVideoCall } from "../../../../api/student";
+import { deleteDirectMessage, deleteDirectThread, setDirectPin, startDirectVideoCall } from "../../../../api/student";
 import type { StudentDirectConversation as Conversation, StudentDirectMessage, StudentDirectThread } from "../../types";
 import { relativeTime } from "../../ui/format";
 import PersonalCallStage, { type PersonalCallPhase } from "../PersonalCallStage";
-import { ChatMenu } from "./ChatControls";
+import { ChatDialog, ChatMenu } from "./ChatControls";
 import { ChatAvatar, DirectAttachmentView, ImageLightbox } from "./ChatMedia";
 import DirectComposer from "./DirectComposer";
 import ForwardDialog from "./ForwardDialog";
@@ -31,6 +31,7 @@ type Props = {
   profileOpen: boolean;
   isCurrent: () => boolean;
   error?: string | null;
+  onDeleted?: (threadId: string) => void;
 };
 
 function readCleared(key: string) {
@@ -52,7 +53,7 @@ function Receipt({ message }: { message: StudentDirectMessage }) {
 
 export default function DirectConversation({
   thread, accountId, data, loaded, online, seen, typing, theme, toggleTheme, refresh, onTyping, stopTyping, back,
-  onProfile, profileOpen, isCurrent, error: loadError,
+  onProfile, profileOpen, isCurrent, error: loadError, onDeleted,
 }: Props) {
   const threadId = thread.id;
   const storageKey = `dkai:student:cleared-dm-ids:${accountId}:${threadId}`;
@@ -64,6 +65,7 @@ export default function DirectConversation({
   const [notice, setNotice] = useState<string | null>(null);
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [callPhase, setCallPhase] = useState<PersonalCallPhase>("idle");
   const [callSession, setCallSession] = useState<{ token: string; livekitUrl: string } | null>(null);
   const [callError, setCallError] = useState<string | null>(null);
@@ -109,6 +111,30 @@ export default function DirectConversation({
     setNotice("Chat cleared on this device.");
     setActionError(null);
     try { window.localStorage.setItem(storageKey, JSON.stringify([...next])); } catch {}
+  };
+  const deleteChat = async () => {
+    if (busyAction.current) return;
+    busyAction.current = true;
+    setBusy("delete-thread");
+    setActionError(null);
+    setNotice(null);
+    try {
+      await deleteDirectThread(threadId);
+      try { window.localStorage.removeItem(storageKey); } catch {}
+      if (isCurrent()) {
+        setConfirmDelete(false);
+        onDeleted?.(threadId);
+        back();
+      }
+    } catch (reason) {
+      if (isCurrent()) {
+        setConfirmDelete(false);
+        setActionError(errorText(reason, "Could not delete this chat."));
+      }
+    } finally {
+      busyAction.current = false;
+      if (isCurrent()) setBusy(null);
+    }
   };
   const jump = (id: string) => {
     const box = scroller.current;
@@ -211,8 +237,42 @@ export default function DirectConversation({
         </button>
         <ChatMenu label="Chat options" icon={<Ellipsis size={19} />} items={[
           { label: "Clear chat on this device", icon: <Trash2 size={16} />, action: clear, disabled: !visible.length },
+          {
+            label: `Delete chat with ${thread.classmate.full_name.split(" ")[0] || "this person"}`,
+            icon: <Trash2 size={16} />,
+            action: () => setConfirmDelete(true),
+            disabled: Boolean(busy),
+            destructive: true,
+            divider: true,
+          },
         ]} />
       </header>
+      {confirmDelete && (
+        <ChatDialog title="Delete personal chat?" close={() => !busy && setConfirmDelete(false)} dismissible={!busy}>
+          <p className="text-sm text-[var(--sp-ink-soft)]">
+            Remove your chat with <span className="font-semibold text-[var(--sp-ink)]">{thread.classmate.full_name}</span> from
+            Personal Chats? This hides the conversation for you. They keep their copy unless they delete it too.
+          </p>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              className="rounded-xl border border-[var(--sp-line)] px-3 py-2 text-sm font-semibold text-[var(--sp-ink)] hover:bg-[var(--sp-bg)] disabled:opacity-40"
+              disabled={Boolean(busy)}
+              onClick={() => setConfirmDelete(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="rounded-xl bg-red-600 px-3 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-40"
+              disabled={Boolean(busy)}
+              onClick={() => void deleteChat()}
+            >
+              {busy === "delete-thread" ? "Deleting…" : "Delete chat"}
+            </button>
+          </div>
+        </ChatDialog>
+      )}
       {callSession && callBusy && <PersonalCallStage token={callSession.token} serverUrl={callSession.livekitUrl}
         onPhase={setCallPhase} onError={reportCallError} onHangup={hangup} />}
       {(callError || callPhase === "ended") && <p role="status" className="border-b border-[var(--sp-line)] px-3 py-1 text-sm text-[var(--sp-ink-soft)]">{callError ?? "Call ended."}</p>}

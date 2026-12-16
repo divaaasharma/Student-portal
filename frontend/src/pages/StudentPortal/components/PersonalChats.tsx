@@ -43,7 +43,7 @@ const PersonalChats: React.FC = () => {
   const opening = useRef(0);
   const activeRef = useRef<string | null>(null);
   const chat = useDirectChat(profile?.id, activeId);
-  const { threads, remember, stopTyping, resetConversation } = chat;
+  const { threads, remember, forget, stopTyping, resetConversation } = chat;
   const select = useCallback((id: string | null) => {
     opening.current += 1;
     if (id !== activeRef.current) {
@@ -425,7 +425,12 @@ const PersonalChats: React.FC = () => {
           typing={chat.isTyping(active.id, active.classmate.id)} theme={theme} toggleTheme={toggleTheme}
           back={() => select(null)} onProfile={() => setProfileOpenId(active.classmate.id)}
           profileOpen={profileOpenId !== null} isCurrent={isCurrent} error={displayError}
-          refresh={chat.refresh} onTyping={chat.typing} stopTyping={chat.stopTyping} />
+          refresh={chat.refresh} onTyping={chat.typing} stopTyping={chat.stopTyping}
+          onDeleted={(threadId) => {
+            forget(threadId);
+            setOpenedThread((current) => (current?.id === threadId ? null : current));
+            select(null);
+          }} />
       ) : (
         <div className="hidden min-h-0 flex-col p-4 md:flex">
           <h2 className="mb-3 text-base font-semibold text-[var(--sp-ink)]">Select a conversation</h2>

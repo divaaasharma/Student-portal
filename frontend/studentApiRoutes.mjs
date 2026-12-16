@@ -945,6 +945,10 @@ export function mountStudentApiRoutes(app) {
     store.direct_messages[thread.id] = [...(store.direct_messages[thread.id] || []), message];
     thread.updated_at = message.created_at;
     thread.preview = draft.body.slice(0, 120);
+    // A new message restores the chat for anyone who previously deleted it.
+    if (Array.isArray(thread.hidden_for) && thread.hidden_for.length) {
+      thread.hidden_for = [];
+    }
     writeStore(store);
     try {
       await flushStore();
@@ -962,6 +966,7 @@ export function mountStudentApiRoutes(app) {
     const store = ensurePlatformChannels(readStore());
     const threads = Object.values(store.direct_threads)
       .filter((t) => t.member_ids.includes(user.user_id))
+      .filter((t) => !(Array.isArray(t.hidden_for) && t.hidden_for.includes(user.user_id)))
       .map((t) => {
         const otherId = t.member_ids.find((id) => id !== user.user_id);
         const other = Object.values(store.users).find((u) => u.user_id === otherId);
@@ -996,6 +1001,7 @@ export function mountStudentApiRoutes(app) {
         member_ids: [user.user_id, classmateId],
         updated_at: new Date().toISOString(),
         preview: "",
+        hidden_for: [],
       };
       store.direct_threads[thread.id] = thread;
       store.direct_messages[thread.id] = [];
@@ -1006,8 +1012,49 @@ export function mountStudentApiRoutes(app) {
         console.error("direct thread save failed", err.message);
         return res.status(503).json({ detail: "Personal chat could not be opened." });
       }
+    } else if (Array.isArray(thread.hidden_for) && thread.hidden_for.includes(user.user_id)) {
+      // Re-opening a deleted chat restores it for this student only.
+      thread.hidden_for = thread.hidden_for.filter((id) => id !== user.user_id);
+      writeStore(store);
+      try {
+        await flushStore();
+      } catch (err) {
+        console.error("direct thread restore failed", err.message);
+        return res.status(503).json({ detail: "Personal chat could not be opened." });
+      }
     }
     return res.status(201).json(threadPayload(thread, other));
+  });
+
+  app.delete("/api/student/messages/:threadId", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    if (req.params.threadId === "realtime" || req.params.threadId === "ws") {
+      return res.status(404).json({ detail: "Not found" });
+    }
+    const store = ensurePlatformChannels(readStore());
+    const thread = store.direct_threads[req.params.threadId];
+    if (!thread || !thread.member_ids.includes(user.user_id)) {
+      return res.status(404).json({ detail: "Thread not found" });
+    }
+    const hidden = new Set(Array.isArray(thread.hidden_for) ? thread.hidden_for : []);
+    hidden.add(user.user_id);
+    thread.hidden_for = [...hidden];
+    // If both participants deleted the chat, drop the conversation entirely.
+    const allHidden = thread.member_ids.every((id) => hidden.has(id));
+    if (allHidden) {
+      delete store.direct_threads[thread.id];
+      delete store.direct_messages[thread.id];
+    }
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("direct thread delete failed", err.message);
+      return res.status(503).json({ detail: "Personal chat could not be deleted." });
+    }
+    notifyDirectChanged(thread.member_ids, thread.id);
+    return res.json({ ok: true, deleted: true, thread_id: thread.id });
   });
 
   app.get("/api/student/messages/:threadId", (req, res) => {
@@ -1019,6 +1066,9 @@ export function mountStudentApiRoutes(app) {
     const store = ensurePlatformChannels(readStore());
     const thread = store.direct_threads[req.params.threadId];
     if (!thread || !thread.member_ids.includes(user.user_id)) {
+      return res.status(404).json({ detail: "Thread not found" });
+    }
+    if (Array.isArray(thread.hidden_for) && thread.hidden_for.includes(user.user_id)) {
       return res.status(404).json({ detail: "Thread not found" });
     }
     return res.json({
