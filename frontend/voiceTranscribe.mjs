@@ -74,8 +74,20 @@ export async function transcribeClip(data, opts = {}) {
   const form = new FormData();
   form.append("file", new Blob([data], { type: mime }), filename);
   form.append("model", model);
-  form.append("language", language);
+  // Hinglish: let Whisper auto-detect; Hindi/English: pin language for accuracy.
+  if (requested !== "hinglish") {
+    form.append("language", language);
+  }
   form.append("response_format", "json");
+  form.append(
+    "prompt",
+    requested === "hi"
+      ? "चिकित्सा छात्र Ava से हिंदी में पढ़ाई के बारे में बात कर रहा है।"
+      : requested === "hinglish"
+        ? "Medical student speaking Hinglish to Ava about anatomy, physiology, pathology, and exam prep."
+        : "Medical student speaking clearly to Ava about anatomy, physiology, pathology, pharmacology, and exam prep. Prefer exact words spoken.",
+  );
+  form.append("temperature", "0");
 
   const response = await fetch(`${base}/audio/transcriptions`, {
     method: "POST",
@@ -89,10 +101,12 @@ export async function transcribeClip(data, opts = {}) {
     throw err;
   }
   const payload = await response.json();
-  const text = String(payload?.text || "").trim();
+  const text = String(payload?.text || "")
+    .replace(/\s+/g, " ")
+    .trim();
   const normalized = text.toLowerCase().replace(/[.!?,]+$/g, "").trim();
   if (!text || HALLUCINATIONS.has(normalized)) {
-    const err = new Error("No clear speech was heard.");
+    const err = new Error("No clear speech was heard. Try again a little louder.");
     err.statusCode = 422;
     throw err;
   }
