@@ -329,7 +329,38 @@ async function openaiChatCompletion({ system, userContent, temperature = 0.35 })
   return data?.choices?.[0]?.message?.content?.trim() || null;
 }
 
-async function llmReply(message, user, language = "en") {
+function parseActiveFiles(raw) {
+  if (Array.isArray(raw)) return raw.map((item) => String(item || "").trim()).filter(Boolean);
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map((item) => String(item || "").trim()).filter(Boolean);
+    } catch {
+      return raw.split(",").map((item) => item.trim()).filter(Boolean);
+    }
+  }
+  return [];
+}
+
+function lectureContextFor(user, activeFiles = []) {
+  const names = new Set(parseActiveFiles(activeFiles).map((name) => name.toLowerCase()));
+  if (!names.size) return "";
+  const store = ensurePlatformChannels(readStore());
+  const notes = Object.values(store.lecture_notes || {}).filter((note) => note.user_id === user.user_id);
+  const matched = notes.filter((note) => names.has(String(note.filename || "").toLowerCase()));
+  const selected = (matched.length ? matched : notes.slice(-3)).slice(-5);
+  const blocks = selected
+    .map((note) => {
+      const excerpt = String(note.excerpt || note.assistant_text || "").trim().slice(0, 6000);
+      if (!excerpt) return null;
+      return `File: ${note.filename}\n${excerpt}`;
+    })
+    .filter(Boolean);
+  if (!blocks.length) return "";
+  return `The student attached lecture material. Answer from these notes when relevant. If the answer is not in the notes, say so briefly and give general study guidance.\n\n${blocks.join("\n\n---\n\n")}`;
+}
+
+async function llmReply(message, user, language = "en", activeFiles = []) {
   const { key, base, model } = openaiChatConfig();
   if (!key) return null;
   const lang = String(language || "en").toLowerCase();
@@ -339,6 +370,10 @@ async function llmReply(message, user, language = "en") {
       : lang === "hinglish"
         ? "Reply in natural Hinglish (Hindi + English mix), warm and clear for medical students."
         : "Reply in clear English.";
+  const docContext = lectureContextFor(user, activeFiles);
+  const system = docContext
+    ? `${avaSystemPrompt(user)}\n\n${languageLine}\n\n${docContext}`
+    : `${avaSystemPrompt(user)}\n\n${languageLine}`;
 
   const response = await fetch(`${base}/chat/completions`, {
     method: "POST",
@@ -350,7 +385,7 @@ async function llmReply(message, user, language = "en") {
       model,
       temperature: 0.45,
       messages: [
-        { role: "system", content: `${avaSystemPrompt(user)}\n\n${languageLine}` },
+        { role: "system", content: system },
         { role: "user", content: message },
       ],
     }),
@@ -2549,12 +2584,13 @@ export function mountStudentApiRoutes(app) {
     if (!user) return;
     const message = String(req.body?.message || "");
     const language = String(req.body?.language || "en").toLowerCase();
+    const activeFiles = parseActiveFiles(req.body?.active_files);
     if (message.length > 1000) {
       return res.status(400).json({ detail: "Enter a message of up to 1000 characters." });
     }
     try {
-      const llm = await llmReply(message, user, language);
-      if (llm) return res.json(avaReply(llm, ["llm"]));
+      const llm = await llmReply(message, user, language, activeFiles);
+      if (llm) return res.json(avaReply(llm, activeFiles.length ? ["llm", "lecture"] : ["llm"]));
       return res.json(localAssistantReply(message, user));
     } catch (err) {
       console.error("assistant chat failed", err.message);
@@ -2581,6 +2617,7 @@ export function mountStudentApiRoutes(app) {
         return res.status(400).json({ detail: "Record a short clip, then send it." });
       }
       const language = String(upload.fields.language || "en").trim().toLowerCase() || "en";
+      const activeFiles = parseActiveFiles(upload.fields.active_files);
       const transcript = await transcribeClip(audio.data, {
         filename: audio.filename,
         contentType: audio.contentType,
@@ -2588,13 +2625,15 @@ export function mountStudentApiRoutes(app) {
       });
       let reply;
       try {
-        const llm = await llmReply(transcript, user);
-        reply = llm ? avaReply(llm, ["voice", "llm"]) : localAssistantReply(transcript, user);
+        const llm = await llmReply(transcript, user, language, activeFiles);
+        reply = llm
+          ? avaReply(llm, activeFiles.length ? ["voice", "llm", "lecture"] : ["voice", "llm"])
+          : localAssistantReply(transcript, user);
       } catch (err) {
         console.error("assistant voice chat failed", err.message);
         reply = localAssistantReply(transcript, user);
       }
-      reply.tools_used = Array.from(new Set([...(reply.tools_used || []), "voice", "whisper"]));
+      reply.tools_used = Array.from(new Set([...(reply.tools_used || []), "voice", "whisper", ...(activeFiles.length ? ["lecture"] : [])]));
       reply.transcript = transcript;
       return res.json(reply);
     } catch (err) {
@@ -2624,23 +2663,65 @@ export function mountStudentApiRoutes(app) {
     return res.json({ notes });
   });
 
-  app.post("/api/student/assistant/notes", (req, res) => {
+  app.post("/api/student/assistant/notes", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const note = {
-      id: crypto.randomUUID(),
-      user_id: user.user_id,
-      title: "Lecture notes",
-      source_kind: "upload",
-      filename: "lecture.pdf",
-      created_at: new Date().toISOString(),
-      assistant_text: "Notes scaffold saved. Full PDF extraction needs platform AI.",
-      notes: { title: "Lecture notes", topics: [] },
-    };
-    store.lecture_notes[note.id] = note;
-    writeStore(store);
-    return res.status(201).json(note);
+    try {
+      const type = String(req.headers["content-type"] || "");
+      if (!type.includes("multipart/form-data")) {
+        return res.status(400).json({ detail: "Upload a lecture PDF or text file." });
+      }
+      const upload = await readMultipartUpload(req);
+      if (!upload.file?.data?.length) {
+        return res.status(400).json({ detail: "Choose a lecture file to upload." });
+      }
+      const filename = String(upload.file.filename || "lecture.pdf").slice(0, 200);
+      const lower = filename.toLowerCase();
+      const kind = lower.endsWith(".pdf") ? "pdf" : "note";
+      const { text, pageCount } = await excerptFromUpload(kind, upload.file.data);
+      const excerpt = String(text || "").trim();
+      if (!excerpt) {
+        return res.status(400).json({ detail: "Could not read text from that file. Try a text PDF." });
+      }
+      const title = filename.replace(/\.[^.]+$/, "") || "Lecture notes";
+      const preview = excerpt.slice(0, 500).replace(/\s+/g, " ").trim();
+      const note = {
+        id: crypto.randomUUID(),
+        user_id: user.user_id,
+        title,
+        source_kind: "upload",
+        filename,
+        created_at: new Date().toISOString(),
+        page_count: pageCount,
+        excerpt: excerpt.slice(0, 20000),
+        assistant_text: `Loaded ${filename}${pageCount ? ` (${pageCount} pages)` : ""}. Ask by voice or text and I will use this lecture.\n\nPreview: ${preview}`,
+        notes: {
+          title,
+          topics: [
+            {
+              name: title,
+              definition: preview.slice(0, 240) || "Lecture excerpt",
+              explanation: excerpt.slice(0, 1200),
+              examples: [],
+              questions: [],
+            },
+          ],
+        },
+      };
+      const store = ensurePlatformChannels(readStore());
+      store.lecture_notes[note.id] = note;
+      writeStore(store);
+      try {
+        await flushStore();
+      } catch (err) {
+        console.error("lecture note save failed", err.message);
+        return res.status(503).json({ detail: "Lecture notes could not be saved." });
+      }
+      return res.status(201).json(note);
+    } catch (err) {
+      console.error("lecture note upload failed", err.message);
+      return res.status(err.statusCode || 500).json({ detail: err.message || "Lecture upload failed." });
+    }
   });
 
   app.delete("/api/student/assistant/notes/:noteId", (req, res) => {
