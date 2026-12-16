@@ -37,10 +37,10 @@ import {
   notifyRoomChanged,
 } from "./studentRealtime.mjs";
 import {
-  deleteAnalyserFile,
+  deleteAnalyserStored,
   excerptFromUpload,
   groundedAnswer,
-  readAnalyserFile,
+  readAnalyserStored,
   readMultipartUpload,
   serializeDocument,
   serializeMessage,
@@ -1252,7 +1252,7 @@ export function mountStudentApiRoutes(app) {
       }
       const validated = validateAnalyserUpload(data, filename, contentType);
       const { text, pageCount } = await excerptFromUpload(validated.kind, data);
-      const storageKey = storeAnalyserFile(data, user.user_id, validated.safeName);
+      const stored = storeAnalyserFile(data, user.user_id, validated.safeName);
       const store = ensurePlatformChannels(readStore());
       const doc = {
         id: crypto.randomUUID(),
@@ -1263,7 +1263,9 @@ export function mountStudentApiRoutes(app) {
         byte_size: data.length,
         page_count: pageCount,
         created_at: new Date().toISOString(),
-        storage_key: storageKey,
+        storage_backend: stored.storageBackend,
+        storage_key: stored.storageKey,
+        content_base64: stored.contentBase64,
         extracted_text: text,
       };
       store.documents[doc.id] = doc;
@@ -1320,7 +1322,7 @@ export function mountStudentApiRoutes(app) {
       const noteName = `${title || "website"}.txt`.replace(/[^\w.\- ]+/g, "_");
       const data = Buffer.from(text || `Source: ${parsed.href}`, "utf8");
       const validated = validateAnalyserUpload(data, noteName, "text/plain");
-      const storageKey = storeAnalyserFile(data, user.user_id, validated.safeName);
+      const stored = storeAnalyserFile(data, user.user_id, validated.safeName);
       const store = ensurePlatformChannels(readStore());
       const doc = {
         id: crypto.randomUUID(),
@@ -1331,7 +1333,9 @@ export function mountStudentApiRoutes(app) {
         byte_size: data.length,
         page_count: 1,
         created_at: new Date().toISOString(),
-        storage_key: storageKey,
+        storage_backend: stored.storageBackend,
+        storage_key: stored.storageKey,
+        content_base64: stored.contentBase64,
         extracted_text: text,
         source_url: parsed.href,
       };
@@ -1363,7 +1367,7 @@ export function mountStudentApiRoutes(app) {
     const doc = store.documents[req.params.documentId];
     if (!doc || doc.user_id !== user.user_id) return res.status(404).json({ detail: "Document not found" });
     try {
-      const data = readAnalyserFile(doc.storage_key);
+      const data = readAnalyserStored(doc);
       res.setHeader("Content-Type", doc.content_type || "application/octet-stream");
       res.setHeader("Content-Disposition", `inline; filename="${encodeURIComponent(doc.filename || "document")}"`);
       res.setHeader("Cache-Control", "private, max-age=60");
@@ -1379,7 +1383,7 @@ export function mountStudentApiRoutes(app) {
     const store = ensurePlatformChannels(readStore());
     const doc = store.documents[req.params.documentId];
     if (!doc || doc.user_id !== user.user_id) return res.status(404).json({ detail: "Document not found" });
-    deleteAnalyserFile(doc.storage_key);
+    deleteAnalyserStored(doc);
     delete store.documents[doc.id];
     delete store.analyser_messages[doc.id];
     writeStore(store);
@@ -1404,7 +1408,7 @@ export function mountStudentApiRoutes(app) {
     try {
       let imageBytes = null;
       if (doc.kind === "image") {
-        imageBytes = readAnalyserFile(doc.storage_key);
+        imageBytes = readAnalyserStored(doc);
       }
       const answer = await groundedAnswer({
         kind: doc.kind,

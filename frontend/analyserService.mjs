@@ -22,12 +22,24 @@ const STUDY_SYSTEM =
   "or findings that are not visible in the provided content.";
 
 function uploadRoot() {
-  const root = path.resolve(
-    process.env.STUDENT_ANALYSER_UPLOAD_DIR ||
-      path.join(process.env.STUDENT_DATA_DIR || "/var/data", "analyser"),
-  );
-  fs.mkdirSync(root, { recursive: true });
-  return root;
+  const candidates = [
+    process.env.STUDENT_ANALYSER_UPLOAD_DIR,
+    process.env.STUDENT_DATA_DIR ? path.join(process.env.STUDENT_DATA_DIR, "analyser") : null,
+    path.join(process.cwd(), ".data", "analyser"),
+    path.join("/tmp", "dkai-analyser"),
+  ].filter(Boolean);
+  let lastErr = null;
+  for (const candidate of candidates) {
+    try {
+      const root = path.resolve(candidate);
+      fs.mkdirSync(root, { recursive: true });
+      fs.accessSync(root, fs.constants.W_OK);
+      return root;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("No writable analyser upload directory.");
 }
 
 function safeFilename(name) {
@@ -115,14 +127,27 @@ export function validateAnalyserUpload(data, filename, contentType) {
 }
 
 export function storeAnalyserFile(data, ownerId, safeName) {
-  const key = path.join(String(ownerId), `${crypto.randomUUID()}_${safeName}`);
-  const full = path.join(uploadRoot(), key);
-  fs.mkdirSync(path.dirname(full), { recursive: true });
-  fs.writeFileSync(full, data);
-  return key;
+  try {
+    const key = path.join(String(ownerId), `${crypto.randomUUID()}_${safeName}`);
+    const full = path.join(uploadRoot(), key);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, data);
+    return { storageBackend: "disk", storageKey: key, contentBase64: null };
+  } catch (err) {
+    console.error("analyser disk store failed; keeping inline bytes", err.message);
+    return {
+      storageBackend: "inline",
+      storageKey: null,
+      contentBase64: Buffer.from(data).toString("base64"),
+    };
+  }
 }
 
-export function readAnalyserFile(storageKey) {
+export function readAnalyserStored(doc) {
+  if (doc?.storage_backend === "inline" || doc?.content_base64) {
+    return Buffer.from(String(doc.content_base64 || ""), "base64");
+  }
+  const storageKey = doc?.storage_key;
   if (!storageKey || storageKey.includes("..") || path.isAbsolute(storageKey)) {
     const err = new Error("Document not found");
     err.statusCode = 404;
@@ -137,11 +162,12 @@ export function readAnalyserFile(storageKey) {
   return fs.readFileSync(full);
 }
 
-export function deleteAnalyserFile(storageKey) {
-  if (!storageKey || storageKey.includes("..") || path.isAbsolute(storageKey)) return;
-  const full = path.join(uploadRoot(), storageKey);
+export function deleteAnalyserStored(doc) {
+  if (!doc) return;
+  if (doc.storage_backend === "inline" || !doc.storage_key) return;
+  if (doc.storage_key.includes("..") || path.isAbsolute(doc.storage_key)) return;
   try {
-    fs.unlinkSync(full);
+    fs.unlinkSync(path.join(uploadRoot(), doc.storage_key));
   } catch {
     /* already gone */
   }
