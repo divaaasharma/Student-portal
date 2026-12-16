@@ -8,6 +8,7 @@ import { readFileSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import {
+  flushStore,
   publicProfile,
   readStore,
   writeStore,
@@ -1402,18 +1403,40 @@ export function mountStudentApiRoutes(app) {
   app.get("/api/student/research-companion/timeline", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
+    const store = ensurePlatformChannels(readStore());
+    if (!store.research_plans) store.research_plans = {};
+    const plan = store.research_plans[user.user_id] || null;
     return res.json({
-      plan: null,
+      plan,
       latest_brief: null,
+      latest_report: null,
       upcoming_appointments: [],
       events: [],
     });
   });
 
-  app.put("/api/student/research-companion/plan", (req, res) => {
+  app.put("/api/student/research-companion/plan", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json(req.body || {});
+    const store = ensurePlatformChannels(readStore());
+    if (!store.research_plans) store.research_plans = {};
+    const cadence = Math.min(30, Math.max(1, Number(req.body?.cadence_days) || 7));
+    const plan = {
+      specialty: String(req.body?.specialty || "").trim(),
+      cadence_days: cadence,
+      voice_opt_in: Boolean(req.body?.voice_opt_in),
+      approved: Boolean(req.body?.approved),
+      next_run_at: new Date(Date.now() + cadence * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    store.research_plans[user.user_id] = plan;
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("research plan save failed", err.message);
+      return res.status(503).json({ detail: "Could not save the research schedule." });
+    }
+    return res.json(plan);
   });
 
   app.post("/api/student/research-companion/appointments", (req, res) => {

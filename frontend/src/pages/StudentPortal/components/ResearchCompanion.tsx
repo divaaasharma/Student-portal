@@ -34,9 +34,11 @@ const ResearchCompanion: React.FC = () => {
       .then((row) => {
         if (cancelled) return;
         setData(row);
-        setSpecialty(row.plan.specialty);
-        setCadence(row.plan.cadence_days);
-        setVoice(row.plan.voice_opt_in);
+        if (row.plan) {
+          setSpecialty(row.plan.specialty || "");
+          setCadence(row.plan.cadence_days || 7);
+          setVoice(Boolean(row.plan.voice_opt_in));
+        }
       })
       .catch(() => {
         if (!cancelled) setError("The research schedule could not be loaded.");
@@ -93,7 +95,7 @@ const ResearchCompanion: React.FC = () => {
           Approve schedule
         </button>
       </form>
-      {data?.plan.approved && (
+      {data?.plan?.approved && (
         <p className="text-sm text-[var(--sp-ink-soft)]">
           Next report {data.plan.next_run_at ? new Date(data.plan.next_run_at).toLocaleString() : "when you open this page after the interval"}.
         </p>
@@ -101,11 +103,11 @@ const ResearchCompanion: React.FC = () => {
       {report && (
         <div className="space-y-2 rounded-xl bg-[var(--sp-bg)] px-3 py-3">
           <h3 className="text-sm font-semibold text-[var(--sp-ink)]">{report.specialty} report</h3>
-          <p className="text-sm text-[var(--sp-ink-soft)]">{report.body.note}</p>
-          {report.body.findings.map((item) => (
+          <p className="text-sm text-[var(--sp-ink-soft)]">{report.body?.note}</p>
+          {(report.body?.findings ?? []).map((item) => (
             <p key={item.text} className="text-sm text-[var(--sp-ink)]">Published finding. {item.text}</p>
           ))}
-          {report.body.ideas.map((item) => (
+          {(report.body?.ideas ?? []).map((item) => (
             <p key={item.text} className="text-sm text-[var(--sp-ink)]">AI-generated idea. {item.text}</p>
           ))}
         </div>
