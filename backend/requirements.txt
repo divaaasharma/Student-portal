@@ -1,6 +1,36 @@
-# Student backend reuses the monorepo Python stack (auth, DB, LLM, LiveKit, PDF).
-# Install from the repository root:
-#
-#   pip install -r requirements.txt
-#
-# Docker builds use the root requirements.txt via student-portal/backend/Dockerfile.
+# Student portal backend — packages used by the sidebar tabs.
+# Versions match the platform environment that already has them installed.
+# Install: pip install -r backend/requirements.txt
+
+# Runtime (auth, every tab)
+fastapi>=0.115.0
+uvicorn[standard]>=0.31.0
+sqlalchemy>=2.0.23
+psycopg2-binary>=2.9.9
+pydantic>=2.5.2
+python-dotenv>=1.0.0
+python-multipart>=0.0.26
+email-validator>=2.1.0
+python-jose[cryptography]>=3.3.0
+passlib[bcrypt]>=1.7.4
+bcrypt>=4.2.0
+
+# Dashboard, Communities, Personal Chats, Settings (sessions, realtime, media)
+redis>=5.0.1
+boto3>=1.34.0
+botocore>=1.34.0
+pillow>=12.3.0
+livekit-api>=1.1.0
+
+# AI Voice Assistant (speech, photo OCR, lecture notes)
+edge-tts>=6.1.9
+openai>=1.50.0
+pytesseract>=0.3.10
+
+# AI Document Analyser, Clinical Cases, Study, Anatomy tutor
+httpx>=0.27.2
+pypdf>=6.15.0
+pdfplumber>=0.11.0
+
+# AI Medical Search, Research evidence
+tavily-python>=0.7.21
