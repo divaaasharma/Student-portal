@@ -1316,15 +1316,29 @@ export function mountStudentApiRoutes(app) {
   });
 
   // ---- anatomy ----
+  // Full atlas payload lives in anatomyCatalog.json (exported from the monorepo
+  // Python catalog). Detail routes must return structures for the 3D studio.
   app.get("/api/student/anatomy/systems", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     return res.json({ systems: anatomyCatalog.systems || [] });
   });
 
+  app.get("/api/student/anatomy/systems/:systemId/structures/:structureId", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const detail = anatomyCatalog.systems_detail?.[req.params.systemId];
+    if (!detail) return res.status(404).json({ detail: "Anatomy system not found." });
+    const structure = (detail.structures || []).find((item) => item.id === req.params.structureId);
+    if (!structure) return res.status(404).json({ detail: "Anatomy structure not found." });
+    return res.json({ ...structure, system_id: req.params.systemId });
+  });
+
   app.get("/api/student/anatomy/systems/:systemId", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
+    const detail = anatomyCatalog.systems_detail?.[req.params.systemId];
+    if (detail) return res.json(detail);
     const system = (anatomyCatalog.systems || []).find((s) => s.id === req.params.systemId);
     if (!system) return res.status(404).json({ detail: "Anatomy system not found." });
     return res.json({ ...system, structures: [] });
@@ -1339,28 +1353,107 @@ export function mountStudentApiRoutes(app) {
   app.get("/api/student/anatomy/regions/:regionId", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
+    const detail = anatomyCatalog.regions_detail?.[req.params.regionId];
+    if (detail) return res.json(detail);
     const region = (anatomyCatalog.regions || []).find((r) => r.id === req.params.regionId);
     if (!region) return res.status(404).json({ detail: "Anatomy region not found." });
-    return res.json({ ...region, summary: region.title, structures: [] });
+    return res.json({
+      id: region.id,
+      title: region.title,
+      summary: region.title,
+      structures: [],
+    });
+  });
+
+  app.get("/api/student/anatomy/search", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const q = String(req.query?.q || "").trim().toLowerCase();
+    if (!q || q.length > 100) return res.status(400).json({ detail: "Enter a search between 1 and 100 characters." });
+    const hits = [];
+    for (const [systemId, detail] of Object.entries(anatomyCatalog.systems_detail || {})) {
+      for (const structure of detail.structures || []) {
+        const hay = `${structure.name || ""} ${structure.id || ""} ${systemId} ${detail.title || ""}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+        hits.push({
+          id: structure.id,
+          name: structure.name,
+          system: systemId,
+          region: structure.region || "",
+        });
+        if (hits.length >= 25) break;
+      }
+      if (hits.length >= 25) break;
+    }
+    return res.json({ results: hits });
+  });
+
+  app.get("/api/student/anatomy/structure/:structureId", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const fromIndex = anatomyCatalog.structures?.[req.params.structureId];
+    if (fromIndex) return res.json(fromIndex);
+    for (const [systemId, detail] of Object.entries(anatomyCatalog.systems_detail || {})) {
+      const structure = (detail.structures || []).find((item) => item.id === req.params.structureId);
+      if (structure) return res.json({ ...structure, system_id: systemId });
+    }
+    return res.status(404).json({ detail: "Anatomy structure not found." });
   });
 
   app.post("/api/student/anatomy/ask", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const question = String(req.body?.question || "").trim();
+    const systemId = String(req.body?.system_id || "").trim();
+    const structureId = req.body?.structure_id ? String(req.body.structure_id).trim() : null;
+    const system = anatomyCatalog.systems_detail?.[systemId];
+    const structure = structureId
+      ? (system?.structures || []).find((item) => item.id === structureId)
+      : null;
+    const notes = structure
+      ? [
+          `Structure: ${structure.name}`,
+          structure.summary && `Summary: ${structure.summary}`,
+          structure.location && `Location: ${structure.location}`,
+          structure.origin && `Origin: ${structure.origin}`,
+          structure.insertion && `Insertion: ${structure.insertion}`,
+          structure.action && `Action: ${structure.action}`,
+          structure.arterial_supply && `Arterial supply: ${structure.arterial_supply}`,
+          structure.venous_drainage && `Venous drainage: ${structure.venous_drainage}`,
+          structure.innervation && `Innervation: ${structure.innervation}`,
+          structure.clinical_correlations && `Clinical: ${structure.clinical_correlations}`,
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : system
+        ? `System: ${system.title}\n${system.summary || ""}`
+        : "";
     let answer = null;
     try {
-      answer = await llmReply(question, user);
+      answer = await llmReply(
+        notes ? `Reference notes:\n${notes}\n\nStudent question: ${question}` : question,
+        user,
+      );
     } catch {
       answer = null;
     }
+    if (!answer && structure) {
+      answer =
+        structure.summary ||
+        structure.location ||
+        (question ? `Review ${structure.name}: location → relations → clinical pearl.` : null);
+    } else if (!answer && question) {
+      answer = `Break “${question}” into location → relations → clinical pearl.`;
+    }
     return res.json({
       accepted: Boolean(question),
-      notice: answer ? null : "Anatomy tutor uses OPENAI_API_KEY when set; otherwise study from the atlas notes.",
-      system_id: req.body?.system_id || "",
-      structure_id: req.body?.structure_id || null,
+      notice: answer && !process.env.OPENAI_API_KEY
+        ? "Anatomy tutor uses OPENAI_API_KEY when set; answering from atlas notes."
+        : null,
+      system_id: systemId,
+      structure_id: structureId,
       question,
-      answer: answer || (question ? `Break “${question}” into location → relations → clinical pearl.` : null),
+      answer,
       disclaimer: "Educational only — not a substitute for dissection lab or textbooks.",
     });
   });

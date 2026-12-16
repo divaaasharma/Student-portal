@@ -16,7 +16,7 @@ student-portal/
 |------|----------|
 | UI | Dashboard, communities, chats, analyser, search, cases, research, study, 3D anatomy, voice assistant, settings |
 | Auth | Student login page + cookie session client |
-| Assets | `public/models/anatomy/*.glb` |
+| Assets | `public/models/anatomy/*.glb` + full `frontend/anatomyCatalog.json` (structures for 3D studio) |
 | API | Reuses `src/modules/student/*` + `/auth/*` from the monorepo |
 
 ## Local development
