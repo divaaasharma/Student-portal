@@ -120,7 +120,10 @@ const MedicalSearch: React.FC = () => {
 
       {result?.accepted && result.answers.length > 0 && (
         <ol className="space-y-3">
-          {result.answers.map((answer, index) => (
+          {result.answers.map((answer, index) => {
+            const isPubMed = /pubmed\.ncbi\.nlm\.nih\.gov/i.test(answer.source.url);
+            const pmid = answer.source.url.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)/i)?.[1];
+            return (
             <li key={`${answer.source.url}-${index}`} className={`${card} p-4 sm:p-5`}>
               <div className="flex items-start gap-3">
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--sp-action)] text-sm font-bold text-white">
@@ -129,6 +132,11 @@ const MedicalSearch: React.FC = () => {
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold leading-6 text-[var(--sp-ink)]">{answer.point}</p>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {isPubMed && (
+                      <span className="rounded-full bg-[var(--sp-action)] px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-white">
+                        PubMed{pmid ? ` ${pmid}` : ""}
+                      </span>
+                    )}
                     {answer.source.published && (
                       <span className="rounded-full bg-[var(--sp-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--sp-ink-soft)]">
                         {answer.source.published}
@@ -147,7 +155,8 @@ const MedicalSearch: React.FC = () => {
                 </div>
               </div>
             </li>
-          ))}
+            );
+          })}
         </ol>
       )}
     </section>
