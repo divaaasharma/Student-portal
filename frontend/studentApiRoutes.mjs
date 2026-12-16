@@ -20,6 +20,13 @@ import {
   insertCommunityMessage,
   listCommunityMessages,
 } from "./communityDb.mjs";
+import {
+  AVA_TTS_MODEL,
+  AVA_TTS_VOICE,
+  AVA_VOICE_NAME,
+  avaSystemPrompt,
+  sweetenLocalText,
+} from "./avaPersona.mjs";
 
 const SESSION_COOKIE = "sp_session";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -233,16 +240,6 @@ async function llmReply(message, user) {
   const model = process.env.OPENAI_MODEL || process.env.LLM_MODEL || "gpt-4o-mini";
   if (!key) return null;
 
-  const system = [
-    "You are AVA, the DKAI Student Portal voice assistant for medical students.",
-    "Be concise, encouraging, and clinically educational.",
-    "Do not diagnose patients, read ECGs, or interpret scans.",
-    `Student: ${user.full_name} at ${user.institution} (${user.course_year}).`,
-    user.interests?.length ? `Interests: ${user.interests.join(", ")}.` : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
   const response = await fetch(`${base}/chat/completions`, {
     method: "POST",
     headers: {
@@ -251,9 +248,9 @@ async function llmReply(message, user) {
     },
     body: JSON.stringify({
       model,
-      temperature: 0.4,
+      temperature: 0.55,
       messages: [
-        { role: "system", content: system },
+        { role: "system", content: avaSystemPrompt(user) },
         { role: "user", content: message },
       ],
     }),
@@ -267,33 +264,75 @@ async function llmReply(message, user) {
   return text || null;
 }
 
+async function openaiTtsAudio(text) {
+  const key = process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || "";
+  const base = (process.env.OPENAI_BASE_URL || process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(
+    /\/$/,
+    "",
+  );
+  if (!key) return null;
+  const response = await fetch(`${base}/audio/speech`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${key}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model: AVA_TTS_MODEL,
+      voice: AVA_TTS_VOICE,
+      input: String(text || "").slice(0, 4000),
+      // Slightly slower + expressive for a softer spoken feel.
+      speed: Number(process.env.AVA_TTS_SPEED || 0.95) || 0.95,
+    }),
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(detail.slice(0, 300) || `TTS HTTP ${response.status}`);
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  return buffer.length ? buffer : null;
+}
+
 function localAssistantReply(message, user) {
   const text = String(message || "").trim();
   const folded = text.toLowerCase();
+  const first = (user.full_name || "there").split(" ")[0];
   if (!text) {
-    return avaReply("Say hello, ask a study question, or upload a lecture PDF in this chat.");
+    return avaReply(
+      sweetenLocalText(
+        `Whenever you're ready, say hello, ask a study question, or upload a lecture PDF — I'm here with you.`,
+      ),
+    );
   }
   if (/^(hi|hello|hey|namaste|good (morning|afternoon|evening))\b/.test(folded)) {
     return avaReply(
-      `Hi ${user.full_name.split(" ")[0]}! I can help with study questions, lecture notes, and your clinic timeline. Ask me anything about ${user.interests?.[0] || "your coursework"}.`,
+      sweetenLocalText(
+        `Hi ${first}! I'm ${AVA_VOICE_NAME}. I can gently help with study questions, lecture notes, and your clinic timeline. Ask me anything about ${user.interests?.[0] || "your coursework"} — we'll take it one step at a time.`,
+      ),
       ["help"],
     );
   }
   if (/\b(who am i|my profile|my year|my interests)\b/.test(folded)) {
     return avaReply(
-      `${user.full_name} · ${user.course_year} at ${user.institution}. Interests: ${(user.interests || []).join(", ") || "not set yet"}.`,
+      sweetenLocalText(
+        `You're ${user.full_name}, ${user.course_year} at ${user.institution}. Interests on your profile: ${(user.interests || []).join(", ") || "not set yet"}.`,
+      ),
       ["profile"],
     );
   }
   if (/\b(help|what can you do)\b/.test(folded)) {
     return avaReply(
-      "I can show your profile, answer study questions, and guide lecture-note quizzes. Upload a PDF or lecture video, then say “quiz me” or “my notes”. I don’t diagnose or interpret scans.",
+      sweetenLocalText(
+        `I can show your profile, answer study questions, and guide lecture-note quizzes. Upload a PDF or lecture video, then say “quiz me” or “my notes”. I don’t diagnose or interpret scans — just steady study support.`,
+      ),
       ["help"],
     );
   }
   return avaReply(
-    `Here’s a study-focused take on “${text.slice(0, 160)}”: break it into definition → mechanism → clinical clue → one exam pearl. ` +
-      `If you want a deeper answer, add an OPENAI_API_KEY on the Render service, or upload a lecture PDF and ask about that file.`,
+    sweetenLocalText(
+      `Here’s a gentle study take on “${text.slice(0, 160)}”: try definition → mechanism → clinical clue → one exam pearl. ` +
+        `Want a deeper answer? Add an OPENAI_API_KEY on Render, or upload a lecture PDF and ask about that file — I'll walk through it with you.`,
+    ),
     ["study"],
   );
 }
@@ -1710,10 +1749,30 @@ export function mountStudentApiRoutes(app) {
     return res.json({ ok: true });
   });
 
-  app.post("/api/student/assistant/speak", (req, res) => {
+  app.post("/api/student/assistant/speak", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.status(501).json({ detail: "TTS not enabled on this Render service yet." });
+    const text = String(req.body?.text || "").replace(/\s+/g, " ").trim();
+    if (!text || text.length > 4000) {
+      return res.status(400).json({ detail: "Nothing to speak." });
+    }
+    try {
+      const audio = await openaiTtsAudio(text);
+      if (!audio) {
+        // No API key — frontend falls back to sweet browser female synthesis.
+        return res.status(501).json({
+          detail: "Set OPENAI_API_KEY for cloud TTS, or use browser voice playback.",
+          voice: AVA_TTS_VOICE,
+        });
+      }
+      res.setHeader("Content-Type", "audio/mpeg");
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Ava-Voice", AVA_TTS_VOICE);
+      return res.send(audio);
+    } catch (err) {
+      console.error("assistant speak failed", err.message);
+      return res.status(502).json({ detail: "Voice playback is unavailable right now." });
+    }
   });
 
   // Catch-all: never proxy unknown /api/student/* to the platform upstream.

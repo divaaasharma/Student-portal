@@ -59,7 +59,11 @@ This refreshes `pages/StudentPortal`, `api/student.ts`, moderation client, theme
    - `POST /auth/register/student`, `POST /auth/login`
    - Full `/api/student/*` (community, workspace, AVA, cases, study, anatomy lists, …)
 4. Optional env on the web service:
-   - `OPENAI_API_KEY` — richer AVA / anatomy answers
+   - `OPENAI_API_KEY` — richer AVA / anatomy answers + sweet female cloud TTS (`shimmer`)
+   - `AVA_SYSTEM_PROMPT` — full Ava system-prompt override (supports `{{name}}`, `{{institution}}`, `{{course_year}}`, `{{interests}}`, `{{voice_name}}`)
+   - `AVA_TONE_PROMPT` — extra tone lines appended to the default sweet-female prompt
+   - `AVA_TTS_VOICE` — OpenAI TTS voice (default `shimmer`)
+   - `AVA_VOICE_NAME` — spoken name (default `Ava`)
    - `API_UPSTREAM` — only for non-student platform routes (default `https://health.dkaitech.com`)
 5. Student accounts persist on the Render disk at `/var/data`.
 

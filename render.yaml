@@ -27,6 +27,15 @@ services:
       # Leave empty so the browser calls same-origin /auth and /api.
       - key: REACT_APP_API_URL
         value: ""
-      # Optional: enable richer AVA / anatomy answers
+      # Optional: enable richer AVA / anatomy answers + sweet female cloud TTS
       - key: OPENAI_API_KEY
         sync: false
+      # Tone / voice (override without redeploying code)
+      - key: AVA_VOICE_NAME
+        value: Ava
+      - key: AVA_TTS_VOICE
+        value: shimmer
+      - key: AVA_TTS_MODEL
+        value: tts-1-hd
+      # Optional full prompt override, or extra tone lines:
+      # AVA_SYSTEM_PROMPT, AVA_TONE_PROMPT

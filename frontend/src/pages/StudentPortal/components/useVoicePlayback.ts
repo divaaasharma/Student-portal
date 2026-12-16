@@ -140,12 +140,20 @@ export function useVoicePlayback(
     const utterance = new SpeechSynthesisUtterance(text);
     const lang = languageRef.current;
     utterance.lang = lang === "hi" ? "hi-IN" : lang === "hinglish" ? "en-IN" : "en-US";
-    utterance.pitch = 1.2;
-    utterance.rate = 0.92;
+    // Soft sweet female delivery when cloud TTS is unavailable.
+    utterance.pitch = 1.28;
+    utterance.rate = 0.88;
     const voices = window.speechSynthesis.getVoices?.() ?? [];
-    const prefer = lang === "hi" ? /swara|hindi|hi-in/i : lang === "hinglish" ? /neerja|en-in|india/i : /aria|samantha|jenny|zira|female/i;
-    const female = voices.find((voice) => prefer.test(`${voice.name} ${voice.lang} ${voice.voiceURI}`))
-      ?? voices.find((voice) => /female|aria|neerja|swara|samantha|jenny/i.test(`${voice.name} ${voice.voiceURI}`));
+    const prefer =
+      lang === "hi"
+        ? /swara|hindi|hi-in/i
+        : lang === "hinglish"
+          ? /neerja|en-in|india/i
+          : /aria|samantha|jenny|zira|karen|moira|fiona|victoria|susan|female|woman/i;
+    const female =
+      voices.find((voice) => prefer.test(`${voice.name} ${voice.lang} ${voice.voiceURI}`)) ??
+      voices.find((voice) => /female|aria|neerja|swara|samantha|jenny|karen|moira/i.test(`${voice.name} ${voice.voiceURI}`)) ??
+      voices.find((voice) => /^en(-|$)/i.test(voice.lang) && !/male|david|mark|alex|fred|daniel/i.test(`${voice.name} ${voice.voiceURI}`));
     if (female) utterance.voice = female;
     utterance.onend = () => {
       if (token !== generationRef.current || ignoreMediaRef.current) return;
