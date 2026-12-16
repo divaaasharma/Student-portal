@@ -1,13 +1,25 @@
-# DKAI Student Portal 
+# DKAI Student Portal
 
-Self-contained folder for shipping the student academic workspace separately from the doctor/patient CRM UI.
+Self-contained student academic workspace (React UI + Node student API), separate from the doctor/patient CRM UI.
+
+| Resource | URL |
+|----------|-----|
+| **Live portal** | https://dkai-student-portal.onrender.com |
+| **Login** | https://dkai-student-portal.onrender.com/login |
+| **Register** | https://dkai-student-portal.onrender.com/register |
+| **Health check** | https://dkai-student-portal.onrender.com/api/student-portal/health |
+| **3D Anatomy** | https://dkai-student-portal.onrender.com/student/anatomy |
+| **GitHub repo** | https://github.com/pkumari-dkaitech/Student-portal |
+| **Render service** | https://dashboard.render.com/web/srv-dcgjadbncjis7391qts0 |
+| **Render Postgres** | https://dashboard.render.com/d/dpg-dch11d8m7kps73b7lsdg-a |
+| **Render Key Value** | https://dashboard.render.com/r/red-dch11fhksfps7385cjp0 |
+| **Platform upstream** | https://health.dkaitech.com |
 
 ```
-student-portal/
-  frontend/     React (Vite) student UI + anatomy models
-  api/          Entrypoint + Dockerfile that runs monorepo student/auth APIs
-  scripts/      Sync copies from dkai-react-frontend
-  render.yaml   Render Blueprint (static site + API)
+Student-portal/
+  frontend/     React (Vite) student UI + anatomy models + Node API (server.mjs)
+  api/          Optional Python entrypoint / Dockerfile (monorepo-style)
+  render.yaml   Render Blueprint (single Node web service)
 ```
 
 ## What is included
@@ -15,145 +27,142 @@ student-portal/
 | Area | Contents |
 |------|----------|
 | UI | Dashboard, communities, chats, analyser, search, cases, research, study, 3D anatomy, voice assistant, settings |
-| Auth | Student login page + cookie session client |
-| Assets | `public/models/anatomy/*.glb`, `public/draco/gltf/*` (Draco decoder), + full `frontend/anatomyCatalog.json` |
-| API | Reuses `src/modules/student/*` + `/auth/*` from the monorepo |
+| Auth | Student register/login + `sp_session` httpOnly cookie |
+| Assets | `public/models/anatomy/*.glb`, `public/draco/gltf/*` (Draco decoder), `anatomyCatalog.json` |
+| API | Local Node routes in `server.mjs` + `studentApiRoutes.mjs` (`/auth/*`, `/api/student/*`) |
+
+## Live Render stack
+
+| Piece | Name / ID | Notes |
+|-------|-----------|--------|
+| Web | `dkai-student-portal` (`srv-dcgjadbncjis7391qts0`) | UI + local student API on one hostname |
+| Postgres | `dkai-student-db` (`dpg-dch11d8m7kps73b7lsdg-a`) | Accounts + community when `DATABASE_URL` is set |
+| Key Value | `dkai-student-redis` (`red-dch11fhksfps7385cjp0`) | Optional Redis-compatible store |
+| Disk | `student-data` → `/var/data` | File fallback + `STUDENT_DATA_DIR` |
+| Upstream | `API_UPSTREAM=https://health.dkaitech.com` | Non-student `/auth` + `/api` only |
+
+**Primary URL:** https://dkai-student-portal.onrender.com  
+
+**Health (expect `ok: true`):**  
+https://dkai-student-portal.onrender.com/api/student-portal/health
+
+Example:
+
+```json
+{
+  "ok": true,
+  "service": "dkai-student-portal",
+  "student_api": "local",
+  "accounts": "postgres",
+  "upstream": "https://health.dkaitech.com"
+}
+```
 
 ## Local development
 
-### 1. API (monorepo root)
+### Frontend + local Node API (matches Render)
+
+```bash
+cd frontend
+cp .env.example .env   # leave REACT_APP_API_URL empty
+npm install
+npm run dev            # http://127.0.0.1:3000
+# production-like:
+npm run build && npm run serve
+```
+
+### Optional: monorepo Python API
+
+When developing against the full DKai Health Platform:
 
 ```bash
 cd /path/to/DKai_Helath_Platform
 source .venv/bin/activate
 uvicorn src.api.server:app --host 127.0.0.1 --port 8000
-# or: uvicorn student-portal.api.main:app --host 127.0.0.1 --port 8000
 ```
 
-### 2. Student frontend
+Or the segregated student backend only:
 
 ```bash
-cd student-portal/frontend
-cp .env.example .env   # leave REACT_APP_API_URL empty for Vite proxy
-npm install
-npm run dev            # http://127.0.0.1:3000
+uvicorn app:app --app-dir student-portal/backend --host 127.0.0.1 --port 8001
+# health: http://127.0.0.1:8001/api/student-portal/health
 ```
+
+Point the frontend with `REACT_APP_API_URL=http://127.0.0.1:8001` (or leave empty when Vite proxies to `:8000`).
 
 Sign in with a **student** account. Non-student logins are rejected.
 
-## Sync after monorepo UI changes
+## Sync from monorepo UI
+
+From the monorepo (if you keep a sync script):
 
 ```bash
 bash student-portal/scripts/sync-from-monorepo.sh
 ```
 
-This refreshes `pages/StudentPortal`, `api/student.ts`, moderation client, theme, CSS, and anatomy GLBs. Standalone glue (`App.tsx`, `Login.tsx`, `AuthContext`, `client.ts`) is kept.
+Refresh anatomy catalog JSON from the monorepo serializers:
+
+```bash
+# from DKai_Helath_Platform root, venv on
+python frontend/export-anatomy-catalog.py --out /path/to/Student-portal/frontend/anatomyCatalog.json
+```
+
+Standalone glue stays local: `App.tsx`, `Login.tsx`, `AuthContext`, `client.ts`, `server.mjs`, `studentApiRoutes.mjs`.
 
 ## Deploy on Render
 
 ### Blueprint (recommended)
 
-1. Push this repo to GitHub.
-2. In Render: **New → Blueprint** → select the repo → `render.yaml`.
-3. Service **dkai-student-portal** builds `frontend/`, serves the UI, and runs the **local student backend** (`server.mjs` + `studentApiRoutes.mjs`):
-   - `POST /auth/register/student`, `POST /auth/login`
-   - Full `/api/student/*` (community, workspace, AVA, cases, study, anatomy lists, …)
-4. Optional env on the web service:
-   - `OPENAI_API_KEY` — richer AVA / anatomy answers + sweet female cloud TTS (`shimmer`)
-   - `AVA_SYSTEM_PROMPT` — full Ava system-prompt override (supports `{{name}}`, `{{institution}}`, `{{course_year}}`, `{{interests}}`, `{{voice_name}}`)
-   - `AVA_TONE_PROMPT` — extra tone lines appended to the default sweet-female prompt
-   - `AVA_TTS_VOICE` — OpenAI TTS voice (default `shimmer`)
-   - `AVA_VOICE_NAME` — spoken name (default `Ava`)
-   - `API_UPSTREAM` — only for non-student platform routes (default `https://health.dkaitech.com`)
-5. Student accounts persist on the Render disk at `/var/data`.
+1. Push this repo: https://github.com/pkumari-dkaitech/Student-portal  
+2. Render: **New → Blueprint** → select the repo → `render.yaml`  
+3. Service **dkai-student-portal** builds `frontend/`, serves the UI, and runs the local student backend (`server.mjs` + `studentApiRoutes.mjs`)
 
-Health check: `GET /api/student-portal/health`
+Dashboard: https://dashboard.render.com/web/srv-dcgjadbncjis7391qts0
 
-### Local API against the monorepo (optional)
+### Useful live paths
 
-When developing against the full Python platform:
+| Path | URL |
+|------|-----|
+| Home / dashboard | https://dkai-student-portal.onrender.com/ |
+| Sign in | https://dkai-student-portal.onrender.com/login |
+| Create account | https://dkai-student-portal.onrender.com/register |
+| Health | https://dkai-student-portal.onrender.com/api/student-portal/health |
+| Anatomy studio | https://dkai-student-portal.onrender.com/student/anatomy |
+| Communities | https://dkai-student-portal.onrender.com/student/community |
+| Voice assistant | https://dkai-student-portal.onrender.com/student/voice-assistant |
+| Sample GLB | https://dkai-student-portal.onrender.com/models/anatomy/cardiovascular.glb |
+| Draco WASM | https://dkai-student-portal.onrender.com/draco/gltf/draco_decoder.wasm |
 
-```bash
-cd /path/to/DKai_Helath_Platform
-source .venv/bin/activate
-uvicorn src.api.server:app --host 127.0.0.1 --port 8000
-```
+### Env vars (web service)
 
-Leave `REACT_APP_API_URL` empty so Vite proxies `/auth` + `/api` to port 8000.
+| Key | Purpose |
+|-----|---------|
+| `OPENAI_API_KEY` | Richer AVA / anatomy answers + cloud TTS (`shimmer`) |
+| `AVA_SYSTEM_PROMPT` | Full Ava prompt override (`{{name}}`, `{{institution}}`, `{{course_year}}`, `{{interests}}`, `{{voice_name}}`) |
+| `AVA_TONE_PROMPT` | Extra tone lines |
+| `AVA_TTS_VOICE` | OpenAI TTS voice (default `shimmer`) |
+| `AVA_TTS_MODEL` | OpenAI TTS model (default `tts-1-hd`) |
+| `AVA_VOICE_NAME` | Spoken name (default `Ava`) |
+| `API_UPSTREAM` | Non-student platform routes (default `https://health.dkaitech.com`) |
+| `DATABASE_URL` / `POSTGRES_URL` | Postgres accounts + community |
+| `STUDENT_DATA_DIR` | Disk path (default `/var/data`) |
+| `REACT_APP_API_URL` | **Leave empty** so cookies stay same-origin |
+
+### Optional Python backend on Render
+
+If you also run the monorepo Docker student API:
+
+| Piece | Typical URL |
+|-------|-------------|
+| Student UI edge | https://dkai-student-portal.onrender.com |
+| Python backend | https://dkai-student-backend.onrender.com |
+| Backend health | https://dkai-student-backend.onrender.com/api/student-portal/health |
+
+Set the frontend edge `STUDENT_API_UPSTREAM` (or nginx upstream) to the backend public URL. For the **current** Blueprint, student APIs are **local Node** on the portal host — no separate backend URL is required.
 
 ## Notes
 
-- On Render, student APIs are **self-contained in this repo** (Node). The platform upstream does not need `/api/student/*` for the portal to work.
-- Cookie sessions use the `sp_session` httpOnly cookie on the same Render hostname (no cross-site CORS issues for student auth).
-- Anatomy GLBs are ~22 MB; keep them in git LFS or sync before build if your host strips large binaries.
-
-# Student Portal Backend
-
-Standalone folder for the **student API**.
-
-| Piece | Location |
-|-------|----------|
-| Source of truth (unchanged) | `src/modules/student/` |
-| Segregated mirror | `student-portal/backend/modules/student/` |
-| Slim API entry | `student-portal/backend/app.py` |
-
-`app.py` mounts only:
-
-- `/auth/*` (login / logout / session)
-- `/api/student/*` (workspace, community, chats, analyser, search, cases, research, study, anatomy, voice)
-- community moderation + faculty community routers
-- `/api/student-portal/health`
-
-Runtime loads student routers from **`src.modules.student`** (same SQLAlchemy metadata as the main app). The mirror is the segregated copy for packaging/review — refresh it after monorepo edits.
-
-Shared dependencies (`src.auth`, `src.database`, `src.llm`, `src.services.*`) still load from the monorepo.
-
-## Layout
-
-```
-student-portal/backend/
-  app.py                 # FastAPI entry (student + auth only)
-  modules/student/       # mirrored student package (for segregation)
-  scripts/sync_from_monorepo.sh
-  Dockerfile
-  .env.example
-  README.md
-```
-
-## Important
-
-- **Does not modify** `src/modules/student/`.
-- After changing student code in the monorepo, refresh the mirror:
-
-```bash
-bash student-portal/backend/scripts/sync_from_monorepo.sh
-```
-
-## Run locally
-
-From the monorepo root (venv activated, `.env` loaded as usual):
-
-```bash
-uvicorn app:app --app-dir student-portal/backend --host 127.0.0.1 --port 8001
-```
-
-Health check: `http://127.0.0.1:8001/api/student-portal/health`
-
-Point the student frontend at this API with:
-
-```bash
-REACT_APP_API_URL=http://127.0.0.1:8001
-```
-
-## Docker / Render
-
-From the monorepo root (needs full repo for shared auth/DB/LLM):
-
-```bash
-docker build -f student-portal/backend/Dockerfile -t dkai-student-backend .
-docker run --env-file .env -p 8001:8000 dkai-student-backend
-```
-
-On Render: Web Service, Docker runtime, dockerfile `student-portal/backend/Dockerfile`, context `.` (repo root). Set `DATABASE_URL`, `SECRET_KEY`, `REDIS_URL`, `STUDENT_PORTAL_CORS_ORIGINS=https://dkai-student-portal.onrender.com`, and the same AI/LiveKit secrets the main API uses.
-
-Pair with the frontend edge (`student-portal/frontend`) and set that service’s `STUDENT_API_UPSTREAM` to this backend’s public URL (e.g. `https://dkai-student-backend.onrender.com`). See `student-portal/README.md`.
+- On Render, student APIs are **self-contained in this repo** (Node). Platform upstream does not need `/api/student/*` for the portal to work.
+- Cookie sessions use `sp_session` (httpOnly, Secure, SameSite=Lax) on https://dkai-student-portal.onrender.com — same-origin, no cross-site CORS for student auth.
+- Anatomy GLBs are Draco-compressed; `public/draco/gltf/*` must be deployed (do not SPA-fallback those paths to `index.html`).
+- Keep GLBs in git LFS or sync before build if your host strips large binaries.
