@@ -773,6 +773,42 @@ export async function askEvidenceByVoice(
   return response.data;
 }
 
+export type ResearchCompanionTimeline = {
+  plan: { specialty: string; cadence_days: number; approved: boolean; voice_opt_in: boolean; next_run_at: string | null };
+  latest_report: {
+    id: string;
+    specialty: string;
+    created_at: string | null;
+    body: {
+      note: string;
+      findings: Array<{ text: string; quote: string | null; openalex_id: string | null }>;
+      interpretations: Array<{ text: string; quote: string | null }>;
+      ideas: Array<{ text: string }>;
+    };
+  } | null;
+  upcoming_appointments: Array<{ id: string; title: string; starts_at: string; location: string | null }>;
+  events: Array<{ id: string; kind: string; title: string; detail: string | null; occurs_at: string }>;
+};
+
+export async function fetchResearchCompanion(): Promise<ResearchCompanionTimeline> {
+  const response = await apiClient.get<ResearchCompanionTimeline>("/api/student/research-companion/timeline");
+  return response.data;
+}
+
+export async function saveResearchPlan(payload: {
+  specialty: string;
+  cadence_days: number;
+  voice_opt_in: boolean;
+  approved: boolean;
+}): Promise<ResearchCompanionTimeline["plan"]> {
+  const response = await apiClient.put("/api/student/research-companion/plan", payload);
+  return response.data;
+}
+
+export async function addClinicReminder(payload: { title: string; starts_at: string; location?: string }): Promise<void> {
+  await apiClient.post("/api/student/research-companion/appointments", payload);
+}
+
 export type StudentAvaReply = {
   text: string;
   tools_used: string[];
@@ -784,11 +820,13 @@ export async function sendStudentAva(
   message: string,
   confirmationToken?: string,
   activeFiles?: string[],
+  language: "en" | "hi" | "hinglish" = "en",
 ): Promise<StudentAvaReply> {
   const response = await apiClient.post<StudentAvaReply>("/api/student/assistant/chat", {
     message,
     confirmation_token: confirmationToken ?? null,
     active_files: activeFiles ?? [],
+    language,
   });
   return response.data;
 }

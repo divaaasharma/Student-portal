@@ -158,7 +158,7 @@ const GENERAL_FAQS: SpecialtyFaqItem[] = [
   {
     question: "How do I invite classmates to a study group or specialty room?",
     answer:
-      "Click Share link in the room header to copy a direct link (or invite link for private groups) and send it to classmates.",
+      "Owners and moderators can share the invite code shown under the room title for private groups. Open specialty rooms join automatically when you open them.",
   },
 ];
 

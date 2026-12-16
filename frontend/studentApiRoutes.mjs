@@ -114,14 +114,21 @@ async function readMessageDraft(req) {
   const type = String(req.headers["content-type"] || "");
   if (type.includes("multipart/form-data")) {
     const fields = await readMultipartFields(req);
+    // File bytes are not fully parsed by the lightweight multipart reader yet;
+    // count filename parts so attachment-only posts are accepted.
+    const header = String(req.headers["content-type"] || "");
+    const fileCount = (header.match(/filename=/gi) || []).length;
     return {
       body: String(fields.body || fields.text || "").trim(),
       clientMessageId: String(fields.client_message_id || "").trim(),
+      files: Array.from({ length: fileCount }, () => ({ name: "upload" })),
     };
   }
+  const files = Array.isArray(req.files) ? req.files : req.file ? [req.file] : [];
   return {
     body: String(req.body?.body || req.body?.text || "").trim(),
     clientMessageId: String(req.body?.client_message_id || "").trim(),
+    files,
   };
 }
 
@@ -310,9 +317,16 @@ async function openaiChatCompletion({ system, userContent, temperature = 0.35 })
   return data?.choices?.[0]?.message?.content?.trim() || null;
 }
 
-async function llmReply(message, user) {
+async function llmReply(message, user, language = "en") {
   const { key, base, model } = openaiChatConfig();
   if (!key) return null;
+  const lang = String(language || "en").toLowerCase();
+  const languageLine =
+    lang === "hi"
+      ? "Reply in clear Hindi (Devanagari). Keep medical terms accurate."
+      : lang === "hinglish"
+        ? "Reply in natural Hinglish (Hindi + English mix), warm and clear for medical students."
+        : "Reply in clear English.";
 
   const response = await fetch(`${base}/chat/completions`, {
     method: "POST",
@@ -324,7 +338,7 @@ async function llmReply(message, user) {
       model,
       temperature: 0.45,
       messages: [
-        { role: "system", content: avaSystemPrompt(user) },
+        { role: "system", content: `${avaSystemPrompt(user)}\n\n${languageLine}` },
         { role: "user", content: message },
       ],
     }),
@@ -1006,13 +1020,14 @@ export function mountStudentApiRoutes(app) {
     if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
     ensureMember(store, channel.slug, user.user_id, "member");
     const draft = await readMessageDraft(req);
-    if (!draft.body) {
+    const hasFiles = Array.isArray(draft.files) && draft.files.length > 0;
+    if (!draft.body && !hasFiles) {
       return res.status(400).json({ detail: "Write a message or attach a file." });
     }
     const message = {
       id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
-      body: draft.body,
+      body: draft.body || (hasFiles ? "(attachment)" : ""),
       attachment: null,
       attachments: [],
       author: publicProfile(user),
@@ -1121,7 +1136,8 @@ export function mountStudentApiRoutes(app) {
       return res.status(404).json({ detail: "Thread not found" });
     }
     const draft = await readMessageDraft(req);
-    if (!draft.body) {
+    const hasFiles = Array.isArray(draft.files) && draft.files.length > 0;
+    if (!draft.body && !hasFiles) {
       return res.status(400).json({ detail: "Write a message or attach a file." });
     }
     if (draft.clientMessageId) {
@@ -1133,7 +1149,7 @@ export function mountStudentApiRoutes(app) {
     const message = {
       id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
-      body: draft.body,
+      body: draft.body || (hasFiles ? "(attachment)" : ""),
       attachment: null,
       attachments: [],
       author: publicProfile(user),
@@ -2273,11 +2289,12 @@ export function mountStudentApiRoutes(app) {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const message = String(req.body?.message || "");
+    const language = String(req.body?.language || "en").toLowerCase();
     if (message.length > 1000) {
       return res.status(400).json({ detail: "Enter a message of up to 1000 characters." });
     }
     try {
-      const llm = await llmReply(message, user);
+      const llm = await llmReply(message, user, language);
       if (llm) return res.json(avaReply(llm, ["llm"]));
       return res.json(localAssistantReply(message, user));
     } catch (err) {

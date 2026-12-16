@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Bookmark, Copy, Ellipsis, Flag, Forward, HelpCircle, MoreVertical, Reply, Share2, Trash2, Upload, X } from "lucide-react";
+import { Bookmark, Copy, Ellipsis, Flag, Forward, HelpCircle, MoreVertical, Reply, Trash2, Upload, X } from "lucide-react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useTheme } from "../../../../contexts/ThemeContext";
 import {
@@ -12,7 +12,6 @@ import {
   unpinStudentChat,
 } from "../../../../api/student";
 import { readModerationWarning, type CommunityModerationWarning } from "../../../../api/communityModeration";
-import { STUDENT_PATHS } from "../../routes";
 import type { StudentChatMessage, StudentCommunityChannel, StudentCommunityMessage } from "../../types";
 import { useStudentSession } from "../../session";
 import { clockTime, initials } from "../../ui/format";
@@ -88,7 +87,6 @@ const ChannelChat: React.FC<{ moderationRevision?: number }> = ({ moderationRevi
   const [savedLoading, setSavedLoading] = useState(false);
   const [savedError, setSavedError] = useState<string | null>(null);
   const [faqsOpen, setFaqsOpen] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -110,7 +108,6 @@ const ChannelChat: React.FC<{ moderationRevision?: number }> = ({ moderationRevi
   const roomReload = useRef<(() => void) | null>(null);
   const clientMessageId = useRef<string | null>(null);
   const currentRoom = useRef(false);
-  const copyTimer = useRef<number | null>(null);
   const highlightTimer = useRef<number | undefined>(undefined);
   const dragDepth = useRef(0);
   const mutationRevision = useRef(0);
@@ -140,7 +137,6 @@ const ChannelChat: React.FC<{ moderationRevision?: number }> = ({ moderationRevi
       sendRequest.current = null;
       deleteRequest.current?.abort();
       deleteRequest.current = null;
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
       window.clearTimeout(highlightTimer.current);
     };
   }, []);
@@ -338,22 +334,6 @@ const ChannelChat: React.FC<{ moderationRevision?: number }> = ({ moderationRevi
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-
-  const shareLink = async () => {
-    if (!channel || (channel.join_policy === "invite" && !channel.invite_code)) return;
-    const slug = channel.slug;
-    const base = `${window.location.origin}${STUDENT_PATHS.community}/${encodeURIComponent(slug)}`;
-    const url = channel.invite_code ? `${base}?invite=${encodeURIComponent(channel.invite_code)}` : base;
-    try {
-      await navigator.clipboard.writeText(url);
-      if (!currentRoom.current) return;
-      setCopiedLink(true);
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => setCopiedLink(false), 2300);
-    } catch {
-      if (currentRoom.current) window.prompt("Copy channel link:", url);
-    }
-  };
 
   useEffect(() => {
     if (!savedOpen) return;
@@ -592,17 +572,11 @@ const ChannelChat: React.FC<{ moderationRevision?: number }> = ({ moderationRevi
                 faqReturnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
                 setFaqsOpen((current) => !current);
               } },
-              ...(channel && (channel.join_policy !== "invite" || channel.invite_code)
-                ? [{ label: "Share link", icon: <Share2 size={17} aria-hidden="true" />, action: () => void shareLink() }]
-                : []),
               { label: "Saved Study Notes", icon: <Bookmark size={17} aria-hidden="true" />, action: () => setSavedOpen(true) },
               { label: "Clear chat", icon: <Trash2 size={17} aria-hidden="true" />, action: () => setClearOpen(true),
                 divider: true, destructive: true, disabled: visibleMessages.length === 0 },
             ]} />
         </div>
-        <p role="status" className={copiedLink ? "mt-1 text-xs font-medium text-[var(--sp-ink-soft)]" : "sr-only"}>
-          {copiedLink ? "Link copied" : ""}
-        </p>
       </header>
 
       <div

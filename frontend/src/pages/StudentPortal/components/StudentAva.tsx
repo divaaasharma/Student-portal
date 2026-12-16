@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Archive, ArchiveRestore, Camera, Check, ChevronDown, Ellipsis, FileUp, Loader2, MessageSquare, Mic, MoreVertical, PanelLeft, PanelRight, Pencil, Pin, Plus, Share2, Square, Trash2, X } from "lucide-react";
+// Plus = attach; FileUp kept for upload affordance inside the attach menu.
 import { getCurrentUser } from "../../../api/auth";
 import { useOptionalTheme } from "../../../contexts/ThemeContext";
 import {
@@ -10,6 +11,12 @@ import {
   uploadLectureNotes,
   type LectureNoteSummary,
 } from "../../../api/student";
+import {
+  describeMicrophoneError,
+  microphoneSupportIssue,
+  pickAudioMimeType,
+  requestMicrophoneStream,
+} from "../../../utils/microphone";
 import { CameraCapture } from "./personalChat/ChatCapture";
 import { ChatDialog, ChatMenu } from "./personalChat/ChatControls";
 import { LiveSpeakerButton, MessagePlaybackButton } from "./VoicePlaybackButtons";
@@ -57,17 +64,23 @@ function errorText(err: unknown): string {
 }
 
 function mediaError(error: unknown): string {
-  switch ((error as Error)?.name) {
-    case "NotAllowedError":
-    case "SecurityError":
-      return "Allow microphone access in your browser, then try again.";
-    case "NotFoundError":
-      return "No microphone was found.";
-    case "NotReadableError":
-      return "The microphone is unavailable or already in use.";
-    default:
-      return errorText(error);
+  const name = (error as Error)?.name || "";
+  if (
+    name === "NotAllowedError" ||
+    name === "PermissionDeniedError" ||
+    name === "SecurityError" ||
+    name === "NotFoundError" ||
+    name === "DevicesNotFoundError" ||
+    name === "NotReadableError" ||
+    name === "TrackStartError" ||
+    name === "OverconstrainedError" ||
+    name === "TimeoutError" ||
+    name === "UnsupportedError" ||
+    name === "AbortError"
+  ) {
+    return describeMicrophoneError(error);
   }
+  return errorText(error);
 }
 
 function clock(seconds: number): string {
@@ -127,6 +140,8 @@ const StudentAva: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingClearAll, setPendingClearAll] = useState(false);
   const [sessions, setSessions] = useState<AvaChatSession[]>([]);
   const [activeId, setActiveId] = useState(newAvaId);
   const [storeReady, setStoreReady] = useState(false);
@@ -320,14 +335,34 @@ const StudentAva: React.FC = () => {
 
   const send = async (message: string, token?: string) => {
     const text = message.trim();
-    if (!text || busy) return;
+    const file = pendingFile;
+    if ((!text && !file) || busy) return;
     beginSpokenTurn();
     setBusy(true);
     setError(null);
-    if (!token) push("user", text);
     setDraft("");
+    setPendingFile(null);
     try {
-      const reply = await sendStudentAva(text, token, uploadedNames.current);
+      if (file && !token) {
+        setUploading(true);
+        push("user", text ? `${text}\n(Uploaded ${file.name})` : `Uploaded ${file.name}`);
+        const note = await uploadLectureNotes(file);
+        uploadedNames.current = [...uploadedNames.current, note.filename || file.name].slice(-8);
+        const sheet = note.assistant_text?.trim() || lectureSheet(note);
+        if (text) {
+          const reply = await sendStudentAva(text, undefined, uploadedNames.current, language);
+          const messageId = push("assistant", `${sheet}\n\n${reply.text}`);
+          setPending(reply.pending_confirmation);
+          finishSpokenTurn(messageId, reply.text);
+        } else {
+          const messageId = push("assistant", sheet);
+          finishSpokenTurn(messageId, lectureSummary(note));
+        }
+        return;
+      }
+      if (!text) return;
+      if (!token) push("user", text);
+      const reply = await sendStudentAva(text, token, uploadedNames.current, language);
       const messageId = push("assistant", reply.text);
       setPending(reply.pending_confirmation);
       finishSpokenTurn(messageId, reply.text);
@@ -335,6 +370,7 @@ const StudentAva: React.FC = () => {
       voice.dismissLive();
       setError(errorText(err));
     } finally {
+      setUploading(false);
       setBusy(false);
     }
   };
@@ -382,24 +418,17 @@ const StudentAva: React.FC = () => {
     live.stop();
   };
 
-  const uploadLecture = async (file: File) => {
-    beginSpokenTurn();
-    setBusy(true);
-    setUploading(true);
-    setError(null);
-    push("user", `Uploaded ${file.name}`);
-    try {
-      const note = await uploadLectureNotes(file);
-      const sheet = note.assistant_text?.trim() || lectureSheet(note);
-      const messageId = push("assistant", sheet);
-      finishSpokenTurn(messageId, lectureSummary(note));
-    } catch (err) {
-      voice.dismissLive();
-      setError(errorText(err));
-    } finally {
-      setUploading(false);
-      setBusy(false);
-    }
+  const clearAllChats = () => {
+    const nextId = newAvaId();
+    writeAvaStore(ownerId, { sessions: [], activeId: nextId });
+    setSessions([]);
+    setActiveId(nextId);
+    setTurns(welcomeTurns());
+    setPending(null);
+    setPendingFile(null);
+    uploadedNames.current = [];
+    setPendingClearAll(false);
+    setNotice("Chat history cleared.");
   };
 
   const sendPhoto = async (photo: File) => {
@@ -425,17 +454,18 @@ const StudentAva: React.FC = () => {
 
   const startRecording = async () => {
     if (busy || pending || recording) return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setError("This browser cannot record audio.");
+    const supportIssue = microphoneSupportIssue();
+    if (supportIssue) {
+      setError(supportIssue);
       return;
     }
     setError(null);
     try {
       voice.unlock();
-      const media = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const media = await requestMicrophoneStream();
       stream.current = media;
       chunks.current = [];
-      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((type) => MediaRecorder.isTypeSupported(type));
+      const mimeType = pickAudioMimeType();
       const session = mimeType ? new MediaRecorder(media, { mimeType }) : new MediaRecorder(media);
       recorder.current = session;
       session.ondataavailable = (event) => {
@@ -553,8 +583,8 @@ const StudentAva: React.FC = () => {
         "relative z-20 min-h-0 max-w-[88vw] flex-col bg-[var(--sp-surface)] lg:h-full lg:max-w-none lg:shrink-0",
         historyOnLeft ? "lg:order-first" : "lg:order-last",
         historyOpen
-          ? `absolute inset-y-0 flex shadow-xl ${historyOnLeft ? "left-0" : "right-0"} lg:static lg:shadow-none`
-          : "hidden lg:static lg:flex lg:shadow-none",
+          ? `absolute inset-y-0 flex shadow-xl ${historyOnLeft ? "left-0" : "right-0"}`
+          : "hidden",
       ].join(" ")}
     >
       <SidebarResizeHandle
@@ -590,6 +620,15 @@ const StudentAva: React.FC = () => {
           <Plus size={16} aria-hidden="true" />
           New Chat
         </button>
+        <button
+          type="button"
+          disabled={busy || (sessions.length === 0 && !hasUserTurn(turns))}
+          onClick={() => setPendingClearAll(true)}
+          className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--sp-line)] bg-[var(--sp-bg)] px-4 py-2 text-sm font-semibold text-[var(--sp-ink)] hover:bg-[var(--sp-action-soft)] disabled:opacity-50"
+        >
+          <Trash2 size={16} aria-hidden="true" />
+          Clear all history
+        </button>
         <div className="space-y-2.5">
           <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--sp-ink-soft)]">
             <MessageSquare size={13} className="text-[var(--sp-action)]" aria-hidden="true" />
@@ -617,15 +656,7 @@ const StudentAva: React.FC = () => {
   );
 
   return (
-    <div data-side={panelSide} className="relative flex h-full min-h-0 w-full flex-1 flex-col lg:flex-row">
-      {historyOpen && (
-        <button
-          type="button"
-          aria-label="Close chat history"
-          className="absolute inset-0 z-10 bg-black/30 lg:hidden"
-          onClick={() => setHistoryOpen(false)}
-        />
-      )}
+    <div data-side={panelSide} className="relative flex h-full min-h-0 w-full flex-1 flex-col">
       <section className="relative z-0 flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--sp-surface)]">
         <div className="flex items-center justify-between gap-2 border-b border-[var(--sp-line)] px-4 py-3">
           <div className="min-w-0">
@@ -636,7 +667,7 @@ const StudentAva: React.FC = () => {
             type="button"
             aria-expanded={historyOpen}
             onClick={() => setHistoryOpen((open) => !open)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--sp-line)] bg-[var(--sp-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--sp-ink)] transition-colors hover:bg-[var(--sp-action-soft)] lg:hidden"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--sp-line)] bg-[var(--sp-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--sp-ink)] transition-colors hover:bg-[var(--sp-action-soft)]"
           >
             <MessageSquare size={14} aria-hidden="true" />
             <span>{historyOpen ? "Hide history" : "Chat history"}</span>
@@ -686,6 +717,20 @@ const StudentAva: React.FC = () => {
             </button>
           </div>
         )}
+        {pendingFile && (
+          <div className="flex items-center gap-2 border-t border-[var(--sp-line)] bg-[var(--sp-bg)] px-4 py-2">
+            <FileUp size={16} className="shrink-0 text-[var(--sp-action)]" aria-hidden="true" />
+            <p className="min-w-0 flex-1 truncate text-sm text-[var(--sp-ink)]">{pendingFile.name}</p>
+            <button
+              type="button"
+              aria-label="Remove attachment"
+              className="rounded-full p-1 text-[var(--sp-ink-soft)] hover:bg-[var(--sp-surface)]"
+              onClick={() => setPendingFile(null)}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
         <form
           className="flex flex-col gap-2 border-t border-[var(--sp-line)] px-4 py-3 sm:flex-row sm:items-end"
           onSubmit={(event) => {
@@ -700,11 +745,21 @@ const StudentAva: React.FC = () => {
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               disabled={!!pending || busy || recording}
-              placeholder={recording ? "Recording… press the square to send" : "Ask, or press the microphone to record"}
+              placeholder={
+                recording
+                  ? "Recording… press the square to send"
+                  : pendingFile
+                    ? "Add a message with this file (optional)"
+                    : "Ask, attach a file with +, or press the microphone"
+              }
               className={field}
             />
           </label>
-          <button type="submit" disabled={busy || !!pending || recording || !draft.trim()} className="w-full shrink-0 rounded-xl bg-[var(--sp-action)] px-4 py-2.5 text-sm font-semibold text-[var(--sp-action-ink)] disabled:opacity-60 sm:w-auto">
+          <button
+            type="submit"
+            disabled={busy || !!pending || recording || (!draft.trim() && !pendingFile)}
+            className="w-full shrink-0 rounded-xl bg-[var(--sp-action)] px-4 py-2.5 text-sm font-semibold text-[var(--sp-action-ink)] disabled:opacity-60 sm:w-auto"
+          >
             Send
           </button>
         </form>
@@ -737,16 +792,26 @@ const StudentAva: React.FC = () => {
             <Mic size={18} />
           </button>
         )}
-        <button
-          type="button"
-          aria-label="Upload lecture"
-          title="Upload lecture video, PDF, or Word notes"
-          disabled={busy || !!pending || recording}
-          className={iconButton}
-          onClick={() => lectureInput.current?.click()}
-        >
-          {uploading ? <Loader2 size={18} className="animate-spin" /> : <FileUp size={18} />}
-        </button>
+        <ChatMenu
+          label="Attach file"
+          icon={uploading ? <Loader2 size={18} className="animate-spin" /> : <Plus size={18} aria-hidden="true" />}
+          up
+          disabled={busy || !!pending || recording || uploading}
+          triggerClassName={iconButton}
+          portalStyle={portalStyle}
+          items={[
+            {
+              label: "Upload file (PDF, Word, video, audio)",
+              icon: <FileUp size={15} aria-hidden="true" />,
+              action: () => lectureInput.current?.click(),
+            },
+            {
+              label: "Open camera",
+              icon: <Camera size={15} aria-hidden="true" />,
+              action: () => setCameraOpen(true),
+            },
+          ]}
+        />
         <input
           ref={lectureInput}
           type="file"
@@ -756,19 +821,9 @@ const StudentAva: React.FC = () => {
           onChange={(event) => {
             const file = event.target.files?.[0];
             event.target.value = "";
-            if (file) void uploadLecture(file);
+            if (file) setPendingFile(file);
           }}
         />
-        <button
-          type="button"
-          aria-label="Open camera"
-          title="Open camera"
-          disabled={busy || !!pending || recording}
-          className={iconButton}
-          onClick={() => setCameraOpen(true)}
-        >
-          <Camera size={18} />
-        </button>
         <ChatMenu
           label="Voice settings"
           icon={<Ellipsis size={18} aria-hidden="true" />}
@@ -779,24 +834,9 @@ const StudentAva: React.FC = () => {
           portalStyle={portalStyle}
           items={[
             {
-              label: "Open camera",
-              icon: <Camera size={15} aria-hidden="true" />,
-              action: () => {
-                if (!busy && !pending && !recording) setCameraOpen(true);
-              },
-            },
-            {
-              label: "Upload file",
-              icon: <FileUp size={15} aria-hidden="true" />,
-              action: () => {
-                if (!busy && !pending && !recording) lectureInput.current?.click();
-              },
-            },
-            {
               label: "English",
               icon: language === "en" ? <Check size={15} /> : <span className="inline-block w-[15px]" />,
               action: () => setLanguage("en"),
-              divider: true,
             },
             { label: "Hindi", icon: language === "hi" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("hi") },
             { label: "Hinglish", icon: language === "hinglish" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("hinglish") },
@@ -818,6 +858,9 @@ const StudentAva: React.FC = () => {
         {error && <p className="px-4 pb-3 text-sm font-medium text-red-600">{error}</p>}
         {cameraOpen && <CameraCapture close={() => setCameraOpen(false)} onUse={(photo) => void sendPhoto(photo)} />}
       </section>
+      {historyOpen && (
+        <button type="button" aria-label="Close chat history" className="absolute inset-0 z-10 bg-black/30" onClick={() => setHistoryOpen(false)} />
+      )}
       {historyPanel}
       {pendingDelete && (
         <ChatDialog title="Delete chat" close={() => setPendingDelete(null)}>
@@ -835,6 +878,21 @@ const StudentAva: React.FC = () => {
               className="rounded-xl bg-red-600 px-3 py-2 text-sm font-semibold text-white"
             >
               Delete this chat
+            </button>
+          </div>
+        </ChatDialog>
+      )}
+      {pendingClearAll && (
+        <ChatDialog title="Clear all chat history" close={() => setPendingClearAll(false)}>
+          <p className="text-sm text-[var(--sp-ink)]">
+            Remove every saved Ava chat from this browser? This cannot be undone.
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={() => setPendingClearAll(false)} className="rounded-xl border border-[var(--sp-line)] bg-[var(--sp-surface)] px-3 py-2 text-sm font-semibold text-[var(--sp-ink)]">
+              Cancel
+            </button>
+            <button type="button" onClick={clearAllChats} className="rounded-xl bg-red-600 px-3 py-2 text-sm font-semibold text-white">
+              Clear all
             </button>
           </div>
         </ChatDialog>
