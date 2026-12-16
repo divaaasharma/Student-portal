@@ -16,9 +16,11 @@ import {
   flushStore,
   initStore,
   loginPayload,
+  readStore,
   userFromSession,
 } from "./studentStore.mjs";
 import { mountStudentApiRoutes } from "./studentApiRoutes.mjs";
+import { attachStudentRealtime } from "./studentRealtime.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(__dirname, "build");
@@ -43,6 +45,11 @@ app.get("/api/student-portal/health", (_req, res) => {
       openai,
       preferred: eleven ? "elevenlabs" : openai ? "openai" : "browser",
       voice_name: (process.env.ELEVENLABS_VOICE_NAME || "rachel").trim().toLowerCase(),
+    },
+    realtime: {
+      direct_ws: "/api/student/messages/ws",
+      community_sse: "/api/student/community/channels/:slug/events",
+      moderation_ws: "/api/student/community/moderation/ws",
     },
     upstream,
   });
@@ -174,7 +181,9 @@ function makeProxy(mountPrefix) {
     target: upstream,
     changeOrigin: true,
     secure: true,
-    ws: mountPrefix === "/api",
+    // Student realtime WebSockets are handled locally. Do not let the upstream
+    // proxy steal /api/student/*/ws upgrades (that produced the 404 / 200 errors).
+    ws: false,
     cookieDomainRewrite: "",
     xfwd: true,
     pathRewrite: (reqPath) => `${mountPrefix}${reqPath}`,
@@ -244,8 +253,13 @@ app.get("*", (req, res) => {
 
 initStore()
   .then(() => {
-    app.listen(port, "0.0.0.0", () => {
+    const server = app.listen(port, "0.0.0.0", () => {
       console.log(`Student portal listening on :${port} (local /api/student) → ${upstream}`);
+    });
+    attachStudentRealtime(server, {
+      sessionCookie: SESSION_COOKIE,
+      userFromSession,
+      readStore,
     });
   })
   .catch((err) => {

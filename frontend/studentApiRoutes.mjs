@@ -30,6 +30,12 @@ import {
   resolveElevenLabsVoice,
   sweetenLocalText,
 } from "./avaPersona.mjs";
+import {
+  attachRoomEventStream,
+  issueRealtimeTicket,
+  notifyDirectChanged,
+  notifyRoomChanged,
+} from "./studentRealtime.mjs";
 
 const SESSION_COOKIE = "sp_session";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -816,6 +822,7 @@ export function mountStudentApiRoutes(app) {
       try {
         await ensureCommunityDb();
         const saved = await insertCommunityMessage(message, draft.clientMessageId);
+        notifyRoomChanged(channel.slug);
         return res.status(201).json(saved);
       } catch (err) {
         console.error("community message save failed", err.message);
@@ -824,7 +831,21 @@ export function mountStudentApiRoutes(app) {
     }
     store.channel_messages[channel.slug] = [...(store.channel_messages[channel.slug] || []), message];
     writeStore(store);
+    notifyRoomChanged(channel.slug);
     return res.status(201).json(message);
+  });
+
+  // Room invalidation stream (EventSource). Must be text/event-stream — not JSON 404.
+  app.get("/api/student/community/channels/:slug/events", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = ensurePlatformChannels(readStore());
+    const channel = store.channels[req.params.slug];
+    if (!channel || channel.is_archived) {
+      return res.status(404).json({ detail: "Channel not found" });
+    }
+    ensureMember(store, channel.slug, user.user_id, "member");
+    return attachRoomEventStream(req, res, { slug: channel.slug, userId: user.user_id });
   });
 
   app.get("/api/student/community/channels/:slug/forward-targets", (req, res) => {
@@ -931,6 +952,7 @@ export function mountStudentApiRoutes(app) {
       console.error("direct message save failed", err.message);
       return res.status(503).json({ detail: "Personal chat could not be saved." });
     }
+    notifyDirectChanged(thread.member_ids, thread.id);
     return res.status(201).json(message);
   }
 
@@ -952,9 +974,7 @@ export function mountStudentApiRoutes(app) {
   app.post("/api/student/messages/realtime/ticket", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    // REST polling keeps chats live. Ticket is issued so the client can open a socket
-    // when a realtime proxy is available later.
-    return res.json({ ticket: crypto.randomBytes(16).toString("hex") });
+    return res.json({ ticket: issueRealtimeTicket(user.user_id) });
   });
 
   app.post("/api/student/messages", async (req, res) => {
