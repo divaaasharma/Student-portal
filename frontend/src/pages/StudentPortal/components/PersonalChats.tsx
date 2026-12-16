@@ -42,17 +42,17 @@ const PersonalChats: React.FC = () => {
   const [profileOpenId, setProfileOpenId] = useState<string | null>(null);
   const opening = useRef(0);
   const activeRef = useRef<string | null>(null);
+  const deepLinkHandled = useRef<string | null>(null);
   const chat = useDirectChat(profile?.id, activeId);
   const { threads, remember, forget, stopTyping, resetConversation } = chat;
   const select = useCallback((id: string | null) => {
+    if (id === activeRef.current) return;
     opening.current += 1;
-    if (id !== activeRef.current) {
-      activeRef.current = id;
-      stopTyping();
-      resetConversation();
-      setActiveId(id);
-      setError(null);
-    }
+    activeRef.current = id;
+    stopTyping();
+    resetConversation();
+    setActiveId(id);
+    setError(null);
   }, [stopTyping, resetConversation]);
   const openStudent = useCallback(async (studentId: string) => {
     const request = ++opening.current;
@@ -63,8 +63,10 @@ const PersonalChats: React.FC = () => {
       remember(thread);
       setOpenedThread(thread);
       select(thread.id);
+      return thread;
     } catch (reason) {
       if (opening.current === request) setError(errorText(reason, "That classmate could not be opened."));
+      return null;
     }
   }, [remember, select]);
 
@@ -108,14 +110,32 @@ const PersonalChats: React.FC = () => {
     }
   };
   useEffect(() => {
-    if (!withId) return;
-    void openStudent(withId);
-    setParams((current) => {
-      const next = new URLSearchParams(current);
-      next.delete("with");
-      return next;
-    }, { replace: true });
-  }, [openStudent, setParams, withId]);
+    if (!withId || !profile?.id) return;
+    if (deepLinkHandled.current === withId) {
+      setParams((current) => {
+        if (!current.get("with")) return current;
+        const next = new URLSearchParams(current);
+        next.delete("with");
+        return next;
+      }, { replace: true });
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const thread = await openStudent(withId);
+      if (cancelled) return;
+      if (!thread) return;
+      deepLinkHandled.current = withId;
+      setParams((current) => {
+        const next = new URLSearchParams(current);
+        next.delete("with");
+        return next;
+      }, { replace: true });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [openStudent, profile?.id, setParams, withId]);
 
   useEffect(() => {
     let cancelled = false;
