@@ -773,27 +773,6 @@ export async function askEvidenceByVoice(
   return response.data;
 }
 
-  latest_report: {
-    id: string;
-    specialty: string;
-    created_at: string | null;
-    body: {
-      note: string;
-      findings: Array<{ text: string; quote: string | null; openalex_id: string | null }>;
-      interpretations: Array<{ text: string; quote: string | null }>;
-      ideas: Array<{ text: string }>;
-    };
-  } | null;
-  upcoming_appointments: Array<{ id: string; title: string; starts_at: string; location: string | null }>;
-  events: Array<{ id: string; kind: string; title: string; detail: string | null; occurs_at: string }>;
-};
-
-
-
-export async function addClinicReminder(payload: { title: string; starts_at: string; location?: string }): Promise<void> {
-  await apiClient.post("/api/student/research-companion/appointments", payload);
-}
-
 export type StudentAvaReply = {
   text: string;
   tools_used: string[];
