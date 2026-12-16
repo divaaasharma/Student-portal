@@ -13,6 +13,12 @@ import {
   writeStore,
   userFromSession,
 } from "./studentStore.mjs";
+import {
+  communityDbEnabled,
+  ensureCommunityDb,
+  insertCommunityMessage,
+  listCommunityMessages,
+} from "./communityDb.mjs";
 
 const SESSION_COOKIE = "sp_session";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +37,53 @@ try {
   anatomyCatalog = JSON.parse(readFileSync(path.join(__dirname, "anatomyCatalog.json"), "utf8"));
 } catch {
   // optional asset
+}
+
+function readMultipartFields(req) {
+  return new Promise((resolve, reject) => {
+    const header = String(req.headers["content-type"] || "");
+    const match = header.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+    if (!match) {
+      resolve({});
+      return;
+    }
+    const boundary = `--${(match[1] || match[2] || "").trim()}`;
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("error", reject);
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks);
+      const fields = {};
+      const parts = raw.toString("latin1").split(boundary);
+      for (const part of parts) {
+        const splitAt = part.indexOf("\r\n\r\n");
+        if (splitAt < 0) continue;
+        const head = part.slice(0, splitAt);
+        const name = head.match(/name="([^"]+)"/);
+        if (!name || /filename="/.test(head)) continue;
+        let value = part.slice(splitAt + 4);
+        if (value.endsWith("\r\n")) value = value.slice(0, -2);
+        if (value.endsWith("--")) value = value.slice(0, -2);
+        fields[name[1]] = Buffer.from(value, "latin1").toString("utf8");
+      }
+      resolve(fields);
+    });
+  });
+}
+
+async function readMessageDraft(req) {
+  const type = String(req.headers["content-type"] || "");
+  if (type.includes("multipart/form-data")) {
+    const fields = await readMultipartFields(req);
+    return {
+      body: String(fields.body || fields.text || "").trim(),
+      clientMessageId: String(fields.client_message_id || "").trim(),
+    };
+  }
+  return {
+    body: String(req.body?.body || req.body?.text || "").trim(),
+    clientMessageId: String(req.body?.client_message_id || "").trim(),
+  };
 }
 
 function requireLocalStudent(req, res) {
@@ -604,7 +657,7 @@ export function mountStudentApiRoutes(app) {
     return res.json(channelPayload(channel, true, "member"));
   });
 
-  app.get("/api/student/community/channels/:slug/messages", (req, res) => {
+  app.get("/api/student/community/channels/:slug/messages", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const store = ensurePlatformChannels(readStore());
@@ -612,25 +665,37 @@ export function mountStudentApiRoutes(app) {
     if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
     ensureMember(store, channel.slug, user.user_id, "member");
     writeStore(store);
-    const messages = (store.channel_messages[channel.slug] || []).slice(-100);
+    let messages = (store.channel_messages[channel.slug] || []).slice(-100);
+    if (communityDbEnabled()) {
+      try {
+        await ensureCommunityDb();
+        messages = await listCommunityMessages(channel.slug);
+      } catch (err) {
+        console.error("community message load failed", err.message);
+        return res.status(503).json({ detail: "Community chat database is unavailable." });
+      }
+    }
     return res.json({
       channel: channelPayload(channel, true, store.channel_members[`${channel.slug}:${user.user_id}`]?.role || "member"),
       messages,
     });
   });
 
-  app.post("/api/student/community/channels/:slug/messages", (req, res) => {
+  app.post("/api/student/community/channels/:slug/messages", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const store = ensurePlatformChannels(readStore());
     const channel = store.channels[req.params.slug];
     if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
     ensureMember(store, channel.slug, user.user_id, "member");
-    const body = String(req.body?.body || req.body?.text || "").trim();
+    const draft = await readMessageDraft(req);
+    if (!draft.body) {
+      return res.status(400).json({ detail: "Write a message or attach a file." });
+    }
     const message = {
       id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
-      body: body || null,
+      body: draft.body,
       attachment: null,
       attachments: [],
       author: publicProfile(user),
@@ -641,6 +706,16 @@ export function mountStudentApiRoutes(app) {
       reply_to: null,
       forwarded: false,
     };
+    if (communityDbEnabled()) {
+      try {
+        await ensureCommunityDb();
+        const saved = await insertCommunityMessage(message, draft.clientMessageId);
+        return res.status(201).json(saved);
+      } catch (err) {
+        console.error("community message save failed", err.message);
+        return res.status(503).json({ detail: "Community chat could not be saved." });
+      }
+    }
     store.channel_messages[channel.slug] = [...(store.channel_messages[channel.slug] || []), message];
     writeStore(store);
     return res.status(201).json(message);
