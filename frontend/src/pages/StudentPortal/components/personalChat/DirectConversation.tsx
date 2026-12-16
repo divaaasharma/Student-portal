@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft, Check, CheckCheck, Copy, Ellipsis, Forward, Moon, Pin, PinOff, Reply, Sun, Trash2, Video,
+  ArrowLeft, Check, CheckCheck, Copy, Ellipsis, Forward, Moon, Pin, PinOff, Reply, Share2, Sun, Trash2, UserRound, Video,
 } from "lucide-react";
 import { deleteDirectMessage, deleteDirectThread, setDirectPin, startDirectVideoCall } from "../../../../api/student";
 import type { StudentDirectConversation as Conversation, StudentDirectMessage, StudentDirectThread } from "../../types";
+import { STUDENT_PATHS } from "../../routes";
 import { relativeTime } from "../../ui/format";
 import PersonalCallStage, { type PersonalCallPhase } from "../PersonalCallStage";
 import { ChatDialog, ChatMenu } from "./ChatControls";
@@ -179,6 +180,31 @@ export default function DirectConversation({
       if (isCurrent()) setActionError("Could not copy this message. Select its text to copy it manually.");
     }
   };
+  const shareProfile = async () => {
+    const person = thread.classmate;
+    const url = `${window.location.origin}${STUDENT_PATHS.messages}?with=${encodeURIComponent(person.id)}`;
+    const details = [person.full_name, person.course_year, person.institution].filter(Boolean).join(" · ");
+    const text = `${details}\n${url}`;
+    setActionError(null);
+    setNotice(null);
+    try {
+      if (typeof navigator.share === "function") {
+        await navigator.share({ title: person.full_name, text: details, url });
+        if (isCurrent()) setNotice("Profile shared.");
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+      if (isCurrent()) setNotice("Profile link copied.");
+    } catch (reason) {
+      if ((reason as Error)?.name === "AbortError") return;
+      try {
+        await navigator.clipboard.writeText(text);
+        if (isCurrent()) setNotice("Profile link copied.");
+      } catch {
+        if (isCurrent()) setActionError("Could not share this profile. Copy the name from the chat header instead.");
+      }
+    }
+  };
   const callBusy = callPhase === "connecting" || callPhase === "connected" || callPhase === "reconnecting";
   const startVideo = async () => {
     if (callBusy) return;
@@ -236,6 +262,17 @@ export default function DirectConversation({
           {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
         </button>
         <ChatMenu label="Chat options" icon={<Ellipsis size={19} />} items={[
+          {
+            label: "Share profile",
+            icon: <Share2 size={16} />,
+            action: () => void shareProfile(),
+          },
+          {
+            label: "View profile",
+            icon: <UserRound size={16} />,
+            action: onProfile,
+            divider: true,
+          },
           { label: "Clear chat on this device", icon: <Trash2 size={16} />, action: clear, disabled: !visible.length },
           {
             label: `Delete chat with ${thread.classmate.full_name.split(" ")[0] || "this person"}`,

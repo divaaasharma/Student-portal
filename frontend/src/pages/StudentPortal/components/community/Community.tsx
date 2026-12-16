@@ -1,20 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, BookOpen, Check, ChevronDown, Flag, Hash, Moon, Search, Shield, Sun, UserPlus, Users, X } from "lucide-react";
+import { Bell, BookOpen, ChevronDown, Flag, Hash, Moon, Search, Shield, Sun, Users, X } from "lucide-react";
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useTheme } from "../../../../contexts/ThemeContext";
-import {
-  approveCommunityJoinRequest,
-  fetchCommunityJoinRequests,
-  fetchCommunityNotifications,
-  rejectCommunityJoinRequest,
-} from "../../../../api/student";
+import { fetchCommunityNotifications } from "../../../../api/student";
 import { STUDENT_PATHS } from "../../routes";
 import { useStudentSession } from "../../session";
-import type {
-  CommunityJoinRequestItem,
-  CommunityNotificationItem,
-  OutgoingJoinRequestItem,
-} from "../../types";
+import type { CommunityNotificationItem } from "../../types";
 import { clockTime } from "../../ui/format";
 import ChannelChat from "./ChannelChat";
 import ChannelSidebar from "./ChannelSidebar";
@@ -27,7 +18,7 @@ import {
 import CommunityModerationPanel from "./CommunityModerationPanel";
 import { useCommunityModeration } from "./useCommunityModeration";
 
-type CommunityTab = "communities" | "requests" | "notifications" | "reports" | "violations" | "guidelines";
+type CommunityTab = "communities" | "notifications" | "reports" | "violations" | "guidelines";
 
 const ChannelChatPane: React.FC<{ moderationRevision: number }> = React.memo(({ moderationRevision }) => {
   const { channelSlug } = useParams<{ channelSlug: string }>();
@@ -44,11 +35,7 @@ const Community: React.FC = () => {
   const [roomsOpen, setRoomsOpen] = useState(false);
   const roomsTrigger = useRef<HTMLButtonElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [incoming, setIncoming] = useState<CommunityJoinRequestItem[]>([]);
-  const [outgoing, setOutgoing] = useState<OutgoingJoinRequestItem[]>([]);
   const [notifications, setNotifications] = useState<CommunityNotificationItem[]>([]);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
   const {
     history: moderationHistory,
     loading: moderationLoading,
@@ -70,28 +57,14 @@ const Community: React.FC = () => {
 
   const loadAlerts = useCallback(() => {
     if (document.hidden) return;
-    fetchCommunityJoinRequests()
-      .then((data) => {
-        setIncoming((prev) =>
-          prev.length === data.incoming.length &&
-          prev.every((p, i) => p.user_id === data.incoming[i].user_id && p.channel_id === data.incoming[i].channel_id)
-            ? prev
-            : data.incoming,
-        );
-        setOutgoing((prev) =>
-          prev.length === data.outgoing.length &&
-          prev.every((p, i) => p.channel_id === data.outgoing[i].channel_id)
-            ? prev
-            : data.outgoing,
-        );
-      })
-      .catch(() => {});
     fetchCommunityNotifications()
       .then((rows) => {
+        // General rooms are open — hide join-request noise from that space.
+        const next = rows.filter(
+          (note) => !(note.kind === "join_request" && note.channel_slug === "general"),
+        );
         setNotifications((prev) =>
-          prev.length === rows.length && prev.every((p, i) => p.id === rows[i].id)
-            ? prev
-            : rows,
+          prev.length === next.length && prev.every((p, i) => p.id === next[i].id) ? prev : next,
         );
       })
       .catch(() => {});
@@ -103,28 +76,6 @@ const Community: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [loadAlerts]);
 
-  const handleDecision = async (
-    item: CommunityJoinRequestItem,
-    decision: "approve" | "reject",
-  ) => {
-    const key = `${item.channel_slug}:${item.user_id}`;
-    setBusyKey(key);
-    setActionError(null);
-    try {
-      if (decision === "approve") {
-        await approveCommunityJoinRequest(item.channel_slug, item.user_id);
-      } else {
-        await rejectCommunityJoinRequest(item.channel_slug, item.user_id);
-      }
-      loadAlerts();
-      window.dispatchEvent(new Event("dkai:community-refresh"));
-    } catch {
-      setActionError("Could not update join request.");
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
   const tabClass = (active: boolean) =>
     [
       "inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-sm font-semibold transition-colors",
@@ -134,17 +85,6 @@ const Community: React.FC = () => {
     ].join(" ");
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredIncoming = normalizedQuery
-    ? incoming.filter(
-        (item) =>
-          item.requester_name.toLowerCase().includes(normalizedQuery) ||
-          item.channel_name.toLowerCase().includes(normalizedQuery) ||
-          (item.requester_institution || "").toLowerCase().includes(normalizedQuery),
-      )
-    : incoming;
-  const filteredOutgoing = normalizedQuery
-    ? outgoing.filter((item) => item.channel_name.toLowerCase().includes(normalizedQuery))
-    : outgoing;
   const filteredNotifications = normalizedQuery
     ? notifications.filter(
         (note) =>
@@ -164,23 +104,6 @@ const Community: React.FC = () => {
         >
           <Users size={15} />
           <span>Communities</span>
-        </button>
-        <button
-          type="button"
-          className={tabClass(tab === "requests")}
-          onClick={() => {
-            setTab("requests");
-            setRoomsOpen(false);
-            loadAlerts();
-          }}
-        >
-          <UserPlus size={15} />
-          <span>Join requests</span>
-          {incoming.length > 0 && (
-            <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white">
-              {incoming.length}
-            </span>
-          )}
         </button>
         <button
           type="button"
@@ -331,92 +254,11 @@ const Community: React.FC = () => {
         />
       ) : tab === "guidelines" ? (
         <CommunityGuidelinesView />
-      ) : tab === "requests" ? (
-        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-5 sm:p-6">
-          <div>
-            <h2 className="text-base font-semibold text-[var(--sp-ink)]">Incoming join requests</h2>
-            <p className="mt-1 text-sm text-[var(--sp-ink-soft)]">
-              Requests from students waiting to join study groups you own or moderate.
-            </p>
-            {actionError && <p className="mt-2 text-sm text-red-700">{actionError}</p>}
-            {filteredIncoming.length === 0 ? (
-              <p className="mt-4 rounded-xl border border-dashed border-[var(--sp-line)] bg-[var(--sp-bg)] p-4 text-sm text-[var(--sp-ink-soft)]">
-                No pending join requests right now.
-              </p>
-            ) : (
-              <ul className="mt-3 space-y-2.5">
-                {filteredIncoming.map((item) => {
-                  const key = `${item.channel_slug}:${item.user_id}`;
-                  const busy = busyKey === key;
-                  return (
-                    <li
-                      key={key}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--sp-line)] bg-[var(--sp-bg)] px-4 py-3"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-[var(--sp-ink)]">
-                          {item.requester_name}
-                        </p>
-                        <p className="text-xs text-[var(--sp-ink-soft)]">
-                          Wants to join <span className="font-semibold">{item.channel_name}</span>
-                          {item.requester_institution ? ` · ${item.requester_institution}` : ""}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleDecision(item, "approve")}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--sp-action)] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-                        >
-                          <Check size={14} />
-                          <span>Approve</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleDecision(item, "reject")}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--sp-line)] bg-[var(--sp-surface)] px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
-                        >
-                          <X size={14} />
-                          <span>Reject</span>
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-
-          <div>
-            <h2 className="text-base font-semibold text-[var(--sp-ink)]">Your pending requests</h2>
-            {filteredOutgoing.length === 0 ? (
-              <p className="mt-2 text-sm text-[var(--sp-ink-soft)]">
-                You have no outgoing requests awaiting approval.
-              </p>
-            ) : (
-              <ul className="mt-3 space-y-2">
-                {filteredOutgoing.map((item) => (
-                  <li
-                    key={item.channel_id}
-                    className="flex items-center justify-between rounded-xl border border-[var(--sp-line)] bg-[var(--sp-bg)] px-4 py-3"
-                  >
-                    <span className="text-sm font-semibold text-[var(--sp-ink)]">{item.channel_name}</span>
-                    <span className="rounded-full bg-[var(--sp-action-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--sp-action-soft-ink)]">
-                      Pending approval
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
           <h2 className="text-base font-semibold text-[var(--sp-ink)]">Notifications</h2>
           <p className="mt-1 text-sm text-[var(--sp-ink-soft)]">
-            Live alerts for join requests and recent messages in your communities.
+            Live alerts for recent messages in your communities.
           </p>
           {filteredNotifications.length === 0 ? (
             <p className="mt-4 rounded-xl border border-dashed border-[var(--sp-line)] bg-[var(--sp-bg)] p-4 text-sm text-[var(--sp-ink-soft)]">
@@ -429,12 +271,8 @@ const Community: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      if (note.kind === "join_request") {
-                        setTab("requests");
-                      } else {
-                        setTab("communities");
-                        navigate(`${STUDENT_PATHS.community}/${note.channel_slug}`);
-                      }
+                      setTab("communities");
+                      navigate(`${STUDENT_PATHS.community}/${note.channel_slug}`);
                     }}
                     className="flex w-full items-start justify-between gap-3 rounded-xl border border-[var(--sp-line)] bg-[var(--sp-bg)] px-4 py-3 text-left transition-colors hover:bg-[var(--sp-surface)]"
                   >
