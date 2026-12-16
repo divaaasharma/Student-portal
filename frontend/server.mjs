@@ -6,6 +6,7 @@
 import express from "express";
 import cookieParser from "cookie-parser";
 import { createProxyMiddleware } from "http-proxy-middleware";
+import { existsSync, readFileSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import {
@@ -23,6 +24,29 @@ import { mountStudentApiRoutes } from "./studentApiRoutes.mjs";
 import { attachStudentRealtime } from "./studentRealtime.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+/** Load frontend/.env into process.env when keys are not already set (local `npm run api`). */
+function loadLocalEnv() {
+  const envPath = path.join(__dirname, ".env");
+  if (!existsSync(envPath)) return;
+  for (const raw of readFileSync(envPath, "utf8").split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (key && process.env[key] === undefined) process.env[key] = value;
+  }
+}
+loadLocalEnv();
+
 const dist = path.join(__dirname, "build");
 const port = Number(process.env.PORT) || 3000;
 const upstream = (process.env.API_UPSTREAM || "https://health.dkaitech.com").replace(/\/$/, "");

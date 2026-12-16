@@ -46,21 +46,25 @@ services:
       # Optional: ELEVENLABS_VOICE_ID=<cloned-or-custom-id> overrides ELEVENLABS_VOICE_NAME
       - key: ELEVENLABS_MODEL_ID
         value: eleven_turbo_v2_5
-      # Clear feminine delivery
+      # Calm tutor tone: steady, lightly warm, slightly slower
       - key: ELEVENLABS_STABILITY
         value: "0.52"
       - key: ELEVENLABS_SIMILARITY
-        value: "0.85"
+        value: "0.75"
       - key: ELEVENLABS_STYLE
-        value: "0.12"
+        value: "0.18"
+      - key: ELEVENLABS_SPEED
+        value: "0.92"
       - key: ELEVENLABS_SPEAKER_BOOST
         value: "true"
       # Tone / OpenAI fallback voice (used when ElevenLabs is unset)
       - key: AVA_VOICE_NAME
         value: Ava
       - key: AVA_TTS_VOICE
-        value: shimmer
+        value: nova
       - key: AVA_TTS_MODEL
         value: tts-1-hd
+      - key: AVA_TTS_SPEED
+        value: "0.9"
       # Optional full prompt override, or extra tone lines:
       # AVA_SYSTEM_PROMPT, AVA_TONE_PROMPT

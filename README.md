@@ -141,11 +141,13 @@ Dashboard: https://dashboard.render.com/web/srv-dcgjadbncjis7391qts0
 | `ELEVENLABS_VOICE_NAME` | `rachel` (default), `sarah`, `jessica`, or `bella` |
 | `ELEVENLABS_VOICE_ID` | Optional raw ElevenLabs voice id (overrides name preset) |
 | `ELEVENLABS_MODEL_ID` | Optional model (default `eleven_turbo_v2_5`) |
-| `OPENAI_API_KEY` | Richer AVA / anatomy answers + TTS fallback (`shimmer`) |
+| `ELEVENLABS_STABILITY` / `SIMILARITY` / `STYLE` / `SPEED` | Tone knobs (calm tutor defaults: `0.52` / `0.75` / `0.18` / `0.92`) |
+| `OPENAI_API_KEY` | Richer AVA / anatomy answers + TTS fallback (`nova`) |
 | `AVA_SYSTEM_PROMPT` | Full Ava prompt override (`{{name}}`, `{{institution}}`, `{{course_year}}`, `{{interests}}`, `{{voice_name}}`) |
 | `AVA_TONE_PROMPT` | Extra tone lines |
-| `AVA_TTS_VOICE` | OpenAI TTS fallback voice (default `shimmer`) |
+| `AVA_TTS_VOICE` | OpenAI TTS fallback voice (default `nova`) |
 | `AVA_TTS_MODEL` | OpenAI TTS model (default `tts-1-hd`) |
+| `AVA_TTS_SPEED` | OpenAI speaking rate (default `0.9`) |
 | `AVA_VOICE_NAME` | Spoken name (default `Ava`) |
 | `API_UPSTREAM` | Non-student platform routes (default `https://health.dkaitech.com`) |
 | `DATABASE_URL` / `POSTGRES_URL` | Postgres accounts + community |

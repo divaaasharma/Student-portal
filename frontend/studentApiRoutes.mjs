@@ -22,9 +22,12 @@ import {
 } from "./communityDb.mjs";
 import {
   AVA_TTS_MODEL,
+  AVA_TTS_SPEED,
   AVA_TTS_VOICE,
   AVA_VOICE_NAME,
   ELEVENLABS_MODEL_ID,
+  ELEVENLABS_VOICE_SETTINGS,
+  prepareForSpeech,
   avaSystemPrompt,
   elevenLabsConfigured,
   resolveElevenLabsVoice,
@@ -276,7 +279,7 @@ async function llmReply(message, user) {
     },
     body: JSON.stringify({
       model,
-      temperature: 0.55,
+      temperature: 0.45,
       messages: [
         { role: "system", content: avaSystemPrompt(user) },
         { role: "user", content: message },
@@ -292,33 +295,49 @@ async function llmReply(message, user) {
   return text || null;
 }
 
-async function elevenLabsTtsAudio(text) {
-  const key = (process.env.ELEVENLABS_API_KEY || "").trim();
-  if (!key) return null;
+function elevenLabsLanguageCode(language) {
+  const lang = String(language || "en").toLowerCase();
+  if (lang === "hi" || lang.startsWith("hi-") || lang === "hinglish") return "hi";
+  return (process.env.ELEVENLABS_LANGUAGE_CODE || "en").trim() || "en";
+}
+
+/**
+ * Preferred TTS: ElevenLabs with tuned voice_settings for a warm, calm tutor.
+ * Returns { audio, voice } or null when no API key is set.
+ */
+async function elevenLabsTtsAudio(text, language = "en") {
+  if (!elevenLabsConfigured()) return null;
   const voice = resolveElevenLabsVoice();
-  const base = (process.env.ELEVENLABS_API_BASE_URL || "https://api.elevenlabs.io").replace(/\/$/, "");
-  const response = await fetch(`${base}/v1/text-to-speech/${encodeURIComponent(voice.id)}`, {
-    method: "POST",
-    headers: {
-      "xi-api-key": key,
-      accept: "audio/mpeg",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      text: String(text || "").slice(0, 5000),
-      model_id: ELEVENLABS_MODEL_ID,
-      // Keep American English — multilingual models can otherwise drift Latin/Romance.
-      language_code: (process.env.ELEVENLABS_LANGUAGE_CODE || "en").trim() || "en",
-      voice_settings: {
-        stability: Number(process.env.ELEVENLABS_STABILITY || 0.52) || 0.52,
-        similarity_boost: Number(process.env.ELEVENLABS_SIMILARITY || 0.85) || 0.85,
-        style: Number(process.env.ELEVENLABS_STYLE || 0.12) || 0.12,
-        use_speaker_boost: String(process.env.ELEVENLABS_SPEAKER_BOOST || "true")
-          .trim()
-          .toLowerCase() !== "false",
+  const spoken = prepareForSpeech(text).slice(0, 5000);
+  if (!spoken) return null;
+
+  const base = (
+    process.env.ELEVENLABS_API_BASE_URL ||
+    process.env.ELEVENLABS_BASE_URL ||
+    "https://api.elevenlabs.io"
+  ).replace(/\/$/, "");
+  const response = await fetch(
+    `${base}/v1/text-to-speech/${encodeURIComponent(voice.id)}?output_format=mp3_44100_128`,
+    {
+      method: "POST",
+      headers: {
+        "xi-api-key": (
+          process.env.ELEVENLABS_API_KEY ||
+          process.env.ELEVEN_LABS_API_KEY ||
+          process.env.ELEVEN_API_KEY ||
+          ""
+        ).trim(),
+        accept: "audio/mpeg",
+        "content-type": "application/json",
       },
-    }),
-  });
+      body: JSON.stringify({
+        text: spoken,
+        model_id: ELEVENLABS_MODEL_ID,
+        language_code: elevenLabsLanguageCode(language),
+        voice_settings: { ...ELEVENLABS_VOICE_SETTINGS },
+      }),
+    },
+  );
   if (!response.ok) {
     const detail = await response.text();
     throw new Error(detail.slice(0, 300) || `ElevenLabs TTS HTTP ${response.status}`);
@@ -343,9 +362,9 @@ async function openaiTtsAudio(text) {
     body: JSON.stringify({
       model: AVA_TTS_MODEL,
       voice: AVA_TTS_VOICE,
-      input: String(text || "").slice(0, 4000),
-      // Slightly slower + expressive for a softer spoken feel.
-      speed: Number(process.env.AVA_TTS_SPEED || 0.95) || 0.95,
+      input: prepareForSpeech(text).slice(0, 4000),
+      // Calm tutor pacing — slightly under 1.0 keeps warmth without sounding rushed.
+      speed: AVA_TTS_SPEED,
     }),
   });
   if (!response.ok) {
@@ -353,29 +372,27 @@ async function openaiTtsAudio(text) {
     throw new Error(detail.slice(0, 300) || `TTS HTTP ${response.status}`);
   }
   const buffer = Buffer.from(await response.arrayBuffer());
-  return buffer.length ? buffer : null;
+  if (!buffer.length) return null;
+  return { audio: buffer, provider: "openai", voice: AVA_TTS_VOICE };
 }
 
-async function synthesizeAvaSpeech(text) {
+/** ElevenLabs first, then OpenAI — browser speech is the client-side last resort. */
+async function synthesizeAvaSpeech(text, language = "en") {
   if (elevenLabsConfigured()) {
     try {
-      const result = await elevenLabsTtsAudio(text);
+      const result = await elevenLabsTtsAudio(text, language);
       if (result?.audio) {
         return {
           audio: result.audio,
           provider: "elevenlabs",
-          voice: result.voice.label || result.voice.name,
+          voice: result.voice.label || result.voice.name || result.voice.id,
         };
       }
     } catch (err) {
       console.error("elevenlabs tts failed; trying OpenAI fallback", err.message);
     }
   }
-  const openai = await openaiTtsAudio(text);
-  if (openai) {
-    return { audio: openai, provider: "openai", voice: AVA_TTS_VOICE };
-  }
-  return null;
+  return openaiTtsAudio(text);
 }
 
 function localAssistantReply(message, user) {
@@ -392,7 +409,7 @@ function localAssistantReply(message, user) {
   if (/^(hi|hello|hey|namaste|good (morning|afternoon|evening))\b/.test(folded)) {
     return avaReply(
       sweetenLocalText(
-        `Hi ${first}! I'm ${AVA_VOICE_NAME}. I can gently help with study questions, lecture notes, and your clinic timeline. Ask me anything about ${user.interests?.[0] || "your coursework"} — we'll take it one step at a time.`,
+        `Hi ${first}. I'm ${AVA_VOICE_NAME}. I can help with study questions, lecture notes, and your clinic timeline. Ask me anything about ${user.interests?.[0] || "your coursework"}, and we'll take it one calm step at a time.`,
       ),
       ["help"],
     );
@@ -2050,12 +2067,13 @@ export function mountStudentApiRoutes(app) {
   app.post("/api/student/assistant/speak", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const text = String(req.body?.text || "").replace(/\s+/g, " ").trim();
+    const text = prepareForSpeech(String(req.body?.text || ""));
     if (!text || text.length > 4000) {
       return res.status(400).json({ detail: "Nothing to speak." });
     }
+    const language = String(req.body?.language || "en");
     try {
-      const spoken = await synthesizeAvaSpeech(text);
+      const spoken = await synthesizeAvaSpeech(text, language);
       if (!spoken?.audio) {
         // No cloud key — frontend falls back to browser female synthesis.
         return res.status(501).json({

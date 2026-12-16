@@ -30,6 +30,7 @@
   "scripts": {
     "dev": "vite",
     "start": "vite",
+    "api": "PORT=8000 node server.mjs",
     "build": "tsc && vite build",
     "serve": "node server.mjs",
     "preview": "vite preview"

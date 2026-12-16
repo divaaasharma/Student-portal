@@ -129,6 +129,11 @@ interface QuizState {
 }
 
 function errorText(err: unknown, fallback: string): string {
+  const status = (err as { response?: { status?: number } })?.response?.status;
+  if (status === 401) return "Sign in again to load the anatomy atlas.";
+  if (!status && (err as { code?: string })?.code === "ERR_NETWORK") {
+    return "Anatomy API is offline. Start it with: npm run api (port 8000).";
+  }
   const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
   return typeof detail === "string" ? detail : fallback;
 }

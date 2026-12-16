@@ -20,7 +20,7 @@ export type AvaChatStore = {
 };
 
 export const AVA_WELCOME =
-  "Hi — I'm Ava, your sweet study companion on DKAI. Upload a lecture video, PDF, or Word notes and I’ll gently turn them into topics, definitions, examples, explanations, and questions. Then say “quiz me” or “my notes”. Photograph a paper if you want me to read it. I don’t diagnose, read ECGs, or interpret scans — just warm, steady study help.\n\nPress upload for a lecture, the microphone to record, or the camera for a photo. Use ⋯ to change language.";
+  "Hi. I'm Ava, your calm study companion on DKAI. Upload a lecture video, PDF, or Word notes, and I'll help turn them into clear topics, definitions, and practice questions. Then say “quiz me” or “my notes”. You can also photograph a page if you want me to read it. I don't diagnose, read ECGs, or interpret scans — just steady, warm study help.\n\nUse upload for a lecture, the microphone to speak, or the camera for a photo. Open ⋯ to change language.";
 
 export const AVA_UNTITLED = "Untitled Chat";
 const MAX_SESSIONS = 50;

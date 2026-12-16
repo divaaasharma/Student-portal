@@ -11,6 +11,25 @@ export type VoicePlaybackState = {
 
 const IDLE: VoicePlaybackState = { activeSource: null, activeMessageId: null, playbackStatus: "idle" };
 
+/** Soften on-screen markdown so browser speech sounds calmer and less robotic. */
+function prepareSpokenText(text: string): string {
+  return String(text || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/^\s*\d+\.\s+/gm, "")
+    .replace(/\be\.g\./gi, "for example")
+    .replace(/\bi\.e\./gi, "that is")
+    .replace(/\bvs\.?\b/gi, "versus")
+    .replace(/[!！]{2,}/g, ".")
+    .replace(/\s*—\s*/g, ". ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 function objectUrl(blob: Blob): string | null {
   try {
     return URL.createObjectURL(blob);
@@ -137,23 +156,24 @@ export function useVoicePlayback(
   const speakWithSynthesis = useCallback((text: string, token: number, source: Exclude<PlaybackSource, null>, messageId: string) => {
     if (!window.speechSynthesis) return false;
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
+    const utterance = new SpeechSynthesisUtterance(prepareSpokenText(text));
     const lang = languageRef.current;
     utterance.lang = lang === "hi" ? "hi-IN" : lang === "hinglish" ? "en-IN" : "en-US";
-    // Soft sweet female delivery when cloud TTS is unavailable.
-    utterance.pitch = 1.28;
-    utterance.rate = 0.88;
+    // Calm tutor delivery for browser fallback (less cartoonish than high pitch).
+    utterance.pitch = 1.08;
+    utterance.rate = 0.92;
+    utterance.volume = 1;
     const voices = window.speechSynthesis.getVoices?.() ?? [];
     const prefer =
       lang === "hi"
         ? /swara|hindi|hi-in/i
         : lang === "hinglish"
           ? /neerja|en-in|india/i
-          : /aria|samantha|jenny|zira|karen|moira|fiona|victoria|susan|female|woman/i;
+          : /samantha|karen|moira|fiona|victoria|susan|aria|jenny|zira|female|woman/i;
     const female =
       voices.find((voice) => prefer.test(`${voice.name} ${voice.lang} ${voice.voiceURI}`)) ??
-      voices.find((voice) => /female|aria|neerja|swara|samantha|jenny|karen|moira/i.test(`${voice.name} ${voice.voiceURI}`)) ??
-      voices.find((voice) => /^en(-|$)/i.test(voice.lang) && !/male|david|mark|alex|fred|daniel/i.test(`${voice.name} ${voice.voiceURI}`));
+      voices.find((voice) => /female|samantha|karen|moira|neerja|swara|aria|jenny/i.test(`${voice.name} ${voice.voiceURI}`)) ??
+      voices.find((voice) => /^en(-|$)/i.test(voice.lang) && !/male|david|mark|alex|fred|daniel|ravi|thomas/i.test(`${voice.name} ${voice.voiceURI}`));
     if (female) utterance.voice = female;
     utterance.onend = () => {
       if (token !== generationRef.current || ignoreMediaRef.current) return;
