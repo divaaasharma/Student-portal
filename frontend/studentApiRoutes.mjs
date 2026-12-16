@@ -757,6 +757,78 @@ export function mountStudentApiRoutes(app) {
   });
 
   // ---- direct messages ----
+  function threadPayload(thread, other) {
+    return {
+      id: thread.id,
+      updated_at: thread.updated_at,
+      classmate: other
+        ? publicProfile(other)
+        : {
+            id: "unknown",
+            full_name: "Student",
+            institution: "",
+            course_year: "",
+            interests: [],
+            is_faculty: false,
+          },
+      preview: thread.preview || "",
+      last_message_at: thread.updated_at,
+      unread_count: 0,
+      last_seen_at: null,
+      presence_expires_at: null,
+      delivery_cursor: null,
+      has_avatar: false,
+    };
+  }
+
+  async function saveDirectMessage(req, res, threadId) {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = ensurePlatformChannels(readStore());
+    const thread = store.direct_threads[threadId];
+    if (!thread || !thread.member_ids.includes(user.user_id)) {
+      return res.status(404).json({ detail: "Thread not found" });
+    }
+    const draft = await readMessageDraft(req);
+    if (!draft.body) {
+      return res.status(400).json({ detail: "Write a message or attach a file." });
+    }
+    if (draft.clientMessageId) {
+      const existing = (store.direct_messages[thread.id] || []).find(
+        (row) => row.client_message_id === draft.clientMessageId && row.author?.id === user.user_id,
+      );
+      if (existing) return res.status(201).json(existing);
+    }
+    const message = {
+      id: crypto.randomUUID(),
+      created_at: new Date().toISOString(),
+      body: draft.body,
+      attachment: null,
+      attachments: [],
+      author: publicProfile(user),
+      topic: null,
+      saved: false,
+      channel_id: null,
+      channel_slug: null,
+      delivered_at: new Date().toISOString(),
+      read_at: null,
+      reply_to: null,
+      forwarded: false,
+      client_message_id: draft.clientMessageId || null,
+    };
+    store.direct_messages[thread.id] = [...(store.direct_messages[thread.id] || []), message];
+    thread.updated_at = message.created_at;
+    thread.preview = draft.body.slice(0, 120);
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("direct message save failed", err.message);
+      return res.status(503).json({ detail: "Personal chat could not be saved." });
+    }
+    return res.status(201).json(message);
+  }
+
   app.get("/api/student/messages", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
@@ -766,33 +838,28 @@ export function mountStudentApiRoutes(app) {
       .map((t) => {
         const otherId = t.member_ids.find((id) => id !== user.user_id);
         const other = Object.values(store.users).find((u) => u.user_id === otherId);
-        return {
-          id: t.id,
-          updated_at: t.updated_at,
-          classmate: other ? publicProfile(other) : {
-            id: otherId || "unknown",
-            full_name: "Student",
-            institution: "",
-            course_year: "",
-            interests: [],
-          },
-          preview: t.preview || "",
-          last_message_at: t.updated_at,
-          unread_count: 0,
-          last_seen_at: null,
-          presence_expires_at: null,
-          delivery_cursor: null,
-          has_avatar: false,
-        };
-      });
+        return threadPayload(t, other);
+      })
+      .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
     return res.json({ threads });
   });
 
-  app.post("/api/student/messages", (req, res) => {
+  app.post("/api/student/messages/realtime/ticket", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    // REST polling keeps chats live. Ticket is issued so the client can open a socket
+    // when a realtime proxy is available later.
+    return res.json({ ticket: crypto.randomBytes(16).toString("hex") });
+  });
+
+  app.post("/api/student/messages", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const store = ensurePlatformChannels(readStore());
-    const classmateId = String(req.body?.user_id || "");
+    const classmateId = String(req.body?.with || req.body?.user_id || "").trim();
+    if (!classmateId || classmateId === user.user_id) {
+      return res.status(400).json({ detail: "Choose a classmate to message." });
+    }
     const other = Object.values(store.users).find((u) => u.user_id === classmateId);
     if (!other) return res.status(404).json({ detail: "Student not found" });
     let thread = Object.values(store.direct_threads).find(
@@ -808,24 +875,22 @@ export function mountStudentApiRoutes(app) {
       store.direct_threads[thread.id] = thread;
       store.direct_messages[thread.id] = [];
       writeStore(store);
+      try {
+        await flushStore();
+      } catch (err) {
+        console.error("direct thread save failed", err.message);
+        return res.status(503).json({ detail: "Personal chat could not be opened." });
+      }
     }
-    return res.status(201).json({
-      id: thread.id,
-      updated_at: thread.updated_at,
-      classmate: publicProfile(other),
-      preview: thread.preview || "",
-      last_message_at: thread.updated_at,
-      unread_count: 0,
-      last_seen_at: null,
-      presence_expires_at: null,
-      delivery_cursor: null,
-      has_avatar: false,
-    });
+    return res.status(201).json(threadPayload(thread, other));
   });
 
   app.get("/api/student/messages/:threadId", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
+    if (req.params.threadId === "realtime" || req.params.threadId === "ws") {
+      return res.status(404).json({ detail: "Not found" });
+    }
     const store = ensurePlatformChannels(readStore());
     const thread = store.direct_threads[req.params.threadId];
     if (!thread || !thread.member_ids.includes(user.user_id)) {
@@ -837,7 +902,37 @@ export function mountStudentApiRoutes(app) {
     });
   });
 
-  app.post("/api/student/messages/:threadId/messages", (req, res) => {
+  // UI posts FormData to /messages/:threadId (not /messages/:threadId/messages).
+  app.post("/api/student/messages/:threadId", async (req, res) => {
+    if (req.params.threadId === "realtime" || req.params.threadId === "ws") {
+      return res.status(404).json({ detail: "Not found" });
+    }
+    return saveDirectMessage(req, res, req.params.threadId);
+  });
+
+  app.post("/api/student/messages/:threadId/messages", async (req, res) => {
+    return saveDirectMessage(req, res, req.params.threadId);
+  });
+
+  app.post("/api/student/messages/:threadId/receipts", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    return res.json({ ok: true });
+  });
+
+  app.put("/api/student/messages/:threadId/pins/:messageId", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    return res.json({ ok: true });
+  });
+
+  app.delete("/api/student/messages/:threadId/pins/:messageId", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    return res.json({ ok: true });
+  });
+
+  app.delete("/api/student/messages/:threadId/messages/:messageId", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const store = ensurePlatformChannels(readStore());
@@ -845,28 +940,29 @@ export function mountStudentApiRoutes(app) {
     if (!thread || !thread.member_ids.includes(user.user_id)) {
       return res.status(404).json({ detail: "Thread not found" });
     }
-    const body = String(req.body?.body || "").trim();
-    const message = {
-      id: crypto.randomUUID(),
-      created_at: new Date().toISOString(),
-      body: body || null,
-      attachment: null,
-      attachments: [],
-      author: publicProfile(user),
-      topic: null,
-      saved: false,
-      channel_id: null,
-      channel_slug: null,
-      delivered_at: new Date().toISOString(),
-      read_at: null,
-      reply_to: null,
-      forwarded: false,
-    };
-    store.direct_messages[thread.id] = [...(store.direct_messages[thread.id] || []), message];
-    thread.updated_at = message.created_at;
-    thread.preview = body.slice(0, 120);
+    store.direct_messages[thread.id] = (store.direct_messages[thread.id] || []).filter(
+      (row) => row.id !== req.params.messageId,
+    );
     writeStore(store);
-    return res.status(201).json(message);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("direct message delete failed", err.message);
+      return res.status(503).json({ detail: "Personal chat could not be updated." });
+    }
+    return res.json({ ok: true });
+  });
+
+  app.post("/api/student/messages/:threadId/forward", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    return res.json({ forwarded: 0 });
+  });
+
+  app.post("/api/student/messages/:threadId/video", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    return res.status(503).json({ detail: "Video calls are not configured on this deploy." });
   });
 
   // ---- clinic chat / analyser ----
