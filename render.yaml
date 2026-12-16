@@ -27,9 +27,11 @@ services:
       # Leave empty so the browser calls same-origin /auth and /api.
       - key: REACT_APP_API_URL
         value: ""
-      # Optional: enable richer AVA / anatomy answers + cloud TTS
+      # Optional: enable richer AVA / anatomy / document analyser answers + TTS fallback
       - key: OPENAI_API_KEY
         sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
       # Preferred natural TTS (Rachel / Sarah / Jessica / Bella, or a cloned voice id)
       - key: ELEVENLABS_API_KEY
         sync: false

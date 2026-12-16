@@ -36,6 +36,17 @@ import {
   notifyDirectChanged,
   notifyRoomChanged,
 } from "./studentRealtime.mjs";
+import {
+  deleteAnalyserFile,
+  excerptFromUpload,
+  groundedAnswer,
+  readAnalyserFile,
+  readMultipartUpload,
+  serializeDocument,
+  serializeMessage,
+  storeAnalyserFile,
+  validateAnalyserUpload,
+} from "./analyserService.mjs";
 
 const SESSION_COOKIE = "sp_session";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -141,6 +152,7 @@ function ensurePlatformChannels(store) {
   if (!store.direct_messages) store.direct_messages = {};
   if (!store.cases) store.cases = {};
   if (!store.documents) store.documents = {};
+  if (!store.analyser_messages) store.analyser_messages = {};
   if (!store.chat_messages) store.chat_messages = {};
   if (!store.research_briefs) store.research_briefs = {};
   if (!store.study_decks) store.study_decks = {};
@@ -1208,46 +1220,130 @@ export function mountStudentApiRoutes(app) {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const store = ensurePlatformChannels(readStore());
-    const documents = Object.values(store.documents).filter((d) => d.user_id === user.user_id);
+    const documents = Object.values(store.documents)
+      .filter((d) => d.user_id === user.user_id)
+      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+      .map(serializeDocument);
     return res.json({ documents });
   });
 
-  app.post("/api/student/analyser/documents", (req, res) => {
+  app.post("/api/student/analyser/documents", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const doc = {
-      id: crypto.randomUUID(),
-      user_id: user.user_id,
-      filename: String(req.body?.filename || "document.pdf"),
-      kind: "pdf",
-      content_type: "application/pdf",
-      byte_size: 0,
-      page_count: null,
-      created_at: new Date().toISOString(),
-    };
-    store.documents[doc.id] = doc;
-    writeStore(store);
-    return res.status(201).json(doc);
+    try {
+      const type = String(req.headers["content-type"] || "");
+      let data = null;
+      let filename = "document";
+      let contentType = "application/octet-stream";
+      if (type.includes("multipart/form-data")) {
+        const upload = await readMultipartUpload(req);
+        if (!upload.file?.data?.length) {
+          return res.status(400).json({ detail: "Choose a file to upload." });
+        }
+        data = upload.file.data;
+        filename = upload.file.filename || filename;
+        contentType = upload.file.contentType || contentType;
+      } else if (req.body?.content_base64) {
+        data = Buffer.from(String(req.body.content_base64), "base64");
+        filename = String(req.body.filename || filename);
+        contentType = String(req.body.content_type || contentType);
+      } else {
+        return res.status(400).json({ detail: "Choose a file to upload." });
+      }
+      const validated = validateAnalyserUpload(data, filename, contentType);
+      const { text, pageCount } = await excerptFromUpload(validated.kind, data);
+      const storageKey = storeAnalyserFile(data, user.user_id, validated.safeName);
+      const store = ensurePlatformChannels(readStore());
+      const doc = {
+        id: crypto.randomUUID(),
+        user_id: user.user_id,
+        filename: validated.safeName,
+        kind: validated.kind,
+        content_type: validated.mediaType,
+        byte_size: data.length,
+        page_count: pageCount,
+        created_at: new Date().toISOString(),
+        storage_key: storageKey,
+        extracted_text: text,
+      };
+      store.documents[doc.id] = doc;
+      store.analyser_messages[doc.id] = [];
+      writeStore(store);
+      try {
+        await flushStore();
+      } catch (err) {
+        console.error("analyser upload save failed", err.message);
+        return res.status(503).json({ detail: "Document could not be saved." });
+      }
+      return res.status(201).json(serializeDocument(doc));
+    } catch (err) {
+      console.error("analyser upload failed", err.message);
+      return res.status(err.statusCode || 500).json({ detail: err.message || "Upload failed." });
+    }
   });
 
-  app.post("/api/student/analyser/url", (req, res) => {
+  app.post("/api/student/analyser/url", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const doc = {
-      id: crypto.randomUUID(),
-      user_id: user.user_id,
-      filename: String(req.body?.url || "link"),
-      kind: "note",
-      content_type: "text/plain",
-      byte_size: 0,
-      page_count: null,
-      created_at: new Date().toISOString(),
-    };
-    store.documents[doc.id] = doc;
-    writeStore(store);
-    return res.status(201).json(doc);
+    const rawUrl = String(req.body?.url || "").trim();
+    if (!rawUrl) return res.status(400).json({ detail: "Paste a website URL." });
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ detail: "That URL is invalid." });
+    }
+    if (!["http:", "https:"].includes(parsed.protocol)) {
+      return res.status(400).json({ detail: "Only http(s) URLs are supported." });
+    }
+    try {
+      const response = await fetch(parsed.href, {
+        redirect: "follow",
+        headers: { "user-agent": "DKAI-Student-Analyser/1.0" },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!response.ok) {
+        return res.status(400).json({ detail: `Could not fetch that URL (${response.status}).` });
+      }
+      const html = await response.text();
+      const text = html
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 20000);
+      const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || parsed.hostname)
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 120);
+      const noteName = `${title || "website"}.txt`.replace(/[^\w.\- ]+/g, "_");
+      const data = Buffer.from(text || `Source: ${parsed.href}`, "utf8");
+      const validated = validateAnalyserUpload(data, noteName, "text/plain");
+      const storageKey = storeAnalyserFile(data, user.user_id, validated.safeName);
+      const store = ensurePlatformChannels(readStore());
+      const doc = {
+        id: crypto.randomUUID(),
+        user_id: user.user_id,
+        filename: validated.safeName,
+        kind: "note",
+        content_type: "text/plain",
+        byte_size: data.length,
+        page_count: 1,
+        created_at: new Date().toISOString(),
+        storage_key: storageKey,
+        extracted_text: text,
+        source_url: parsed.href,
+      };
+      store.documents[doc.id] = doc;
+      store.analyser_messages[doc.id] = [];
+      writeStore(store);
+      await flushStore();
+      return res.status(201).json(serializeDocument(doc));
+    } catch (err) {
+      console.error("analyser url failed", err.message);
+      return res.status(400).json({ detail: "Could not fetch that website." });
+    }
   });
 
   app.get("/api/student/analyser/documents/:documentId", (req, res) => {
@@ -1255,34 +1351,95 @@ export function mountStudentApiRoutes(app) {
     if (!user) return;
     const store = ensurePlatformChannels(readStore());
     const doc = store.documents[req.params.documentId];
-    if (!doc || doc.user_id !== user.user_id) return res.status(404).json({ detail: "Not found" });
-    return res.json(doc);
+    if (!doc || doc.user_id !== user.user_id) return res.status(404).json({ detail: "Document not found" });
+    const messages = (store.analyser_messages[doc.id] || []).map(serializeMessage);
+    return res.json({ document: serializeDocument(doc), messages });
   });
 
-  app.delete("/api/student/analyser/documents/:documentId", (req, res) => {
+  app.get("/api/student/analyser/documents/:documentId/file", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const store = ensurePlatformChannels(readStore());
-    delete store.documents[req.params.documentId];
-    writeStore(store);
-    return res.json({ ok: true });
+    const doc = store.documents[req.params.documentId];
+    if (!doc || doc.user_id !== user.user_id) return res.status(404).json({ detail: "Document not found" });
+    try {
+      const data = readAnalyserFile(doc.storage_key);
+      res.setHeader("Content-Type", doc.content_type || "application/octet-stream");
+      res.setHeader("Content-Disposition", `inline; filename="${encodeURIComponent(doc.filename || "document")}"`);
+      res.setHeader("Cache-Control", "private, max-age=60");
+      return res.send(data);
+    } catch (err) {
+      return res.status(err.statusCode || 404).json({ detail: "Document not found" });
+    }
   });
 
-  app.post("/api/student/analyser/documents/:documentId/questions", (req, res) => {
+  app.delete("/api/student/analyser/documents/:documentId", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const q = String(req.body?.question || "").trim();
-    return res.json({
-      messages: [
-        { id: crypto.randomUUID(), role: "user", body: q, created_at: new Date().toISOString() },
-        {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          body: "Document Q&A needs the full platform analyser. For now, open the PDF locally and ask AVA a study question about the topic.",
-          created_at: new Date().toISOString(),
-        },
-      ],
-    });
+    const store = ensurePlatformChannels(readStore());
+    const doc = store.documents[req.params.documentId];
+    if (!doc || doc.user_id !== user.user_id) return res.status(404).json({ detail: "Document not found" });
+    deleteAnalyserFile(doc.storage_key);
+    delete store.documents[doc.id];
+    delete store.analyser_messages[doc.id];
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("analyser delete failed", err.message);
+      return res.status(503).json({ detail: "Document could not be deleted." });
+    }
+    return res.json({ deleted: true });
+  });
+
+  app.post("/api/student/analyser/documents/:documentId/questions", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = ensurePlatformChannels(readStore());
+    const doc = store.documents[req.params.documentId];
+    if (!doc || doc.user_id !== user.user_id) return res.status(404).json({ detail: "Document not found" });
+    const question = String(req.body?.question || "").trim();
+    if (!question) return res.status(400).json({ detail: "Enter a question." });
+    if (question.length > 2000) return res.status(400).json({ detail: "That question is too long." });
+    try {
+      let imageBytes = null;
+      if (doc.kind === "image") {
+        imageBytes = readAnalyserFile(doc.storage_key);
+      }
+      const answer = await groundedAnswer({
+        kind: doc.kind,
+        question,
+        extractedText: doc.extracted_text,
+        imageBytes,
+        mediaType: doc.content_type,
+      });
+      const now = new Date().toISOString();
+      const userMessage = {
+        id: crypto.randomUUID(),
+        role: "user",
+        body: question,
+        created_at: now,
+      };
+      const assistantMessage = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        body: answer,
+        created_at: new Date().toISOString(),
+      };
+      store.analyser_messages[doc.id] = [...(store.analyser_messages[doc.id] || []), userMessage, assistantMessage];
+      writeStore(store);
+      try {
+        await flushStore();
+      } catch (err) {
+        console.error("analyser answer save failed", err.message);
+      }
+      return res.json({ messages: store.analyser_messages[doc.id].map(serializeMessage) });
+    } catch (err) {
+      console.error("analyser question failed", err.message);
+      return res.status(err.statusCode || 502).json({
+        detail: err.message || "The document assistant is unavailable.",
+      });
+    }
   });
 
   // ---- search / cases / research / study ----

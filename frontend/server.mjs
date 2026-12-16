@@ -172,8 +172,13 @@ app.get("/auth/me", express.json({ limit: "1mb" }), (req, res, next) => {
   return next();
 });
 
-// Local student APIs (platform upstream does not expose /api/student/* yet)
-app.use("/api/student", express.json({ limit: "2mb" }));
+// Local student APIs (platform upstream does not expose /api/student/* yet).
+// Skip JSON parsing for multipart uploads (analyser / chat attachments).
+app.use("/api/student", (req, res, next) => {
+  const type = String(req.headers["content-type"] || "");
+  if (type.includes("multipart/form-data")) return next();
+  return express.json({ limit: "12mb" })(req, res, next);
+});
 mountStudentApiRoutes(app);
 
 function makeProxy(mountPrefix) {
