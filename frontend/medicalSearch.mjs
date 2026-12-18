@@ -54,13 +54,64 @@ function hostAllowed(url) {
   }
 }
 
+const RESEARCH_DISCLAIMER =
+  "Educational study aid only. Claims are kept only when their citation was retrieved from PubMed or another medical source. This is not a diagnosis or clinical advice.";
+
 function mailtoTool() {
   return (process.env.NCBI_EMAIL || process.env.OPENALEX_MAILTO || "student-portal@dkaitech.com").trim();
 }
 
+function ncbiCommon() {
+  const key = String(process.env.NCBI_API_KEY || "").trim();
+  const base = `tool=dkai_student_portal&email=${encodeURIComponent(mailtoTool())}`;
+  return key ? `${base}&api_key=${encodeURIComponent(key)}` : base;
+}
+
+function decodeXmlText(value) {
+  return String(value || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function attachPubMedAbstracts(sources) {
+  const ids = sources.map((source) => source.pmid).filter(Boolean);
+  if (!ids.length) return sources;
+  const url =
+    `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&retmode=xml&id=${ids.join(",")}&${ncbiCommon()}`;
+  const response = await fetch(url, { headers: { accept: "application/xml" } });
+  if (!response.ok) return sources;
+  const xml = await response.text();
+  const abstracts = new Map();
+  for (const chunk of xml.split(/<PubmedArticle[\s>]/)) {
+    const pmid = chunk.match(/<PMID[^>]*>(\d+)<\/PMID>/)?.[1];
+    if (!pmid) continue;
+    const block = chunk.match(/<Abstract>([\s\S]*?)<\/Abstract>/)?.[1] || "";
+    const text = [...block.matchAll(/<AbstractText([^>]*)>([\s\S]*?)<\/AbstractText>/g)]
+      .map((match) => {
+        const label = match[1].match(/Label="([^"]+)"/)?.[1];
+        const body = decodeXmlText(match[2]);
+        if (!body) return "";
+        return label ? `${label}: ${body}` : body;
+      })
+      .filter(Boolean)
+      .join(" ");
+    if (text) abstracts.set(pmid, text.slice(0, 2000));
+  }
+  return sources.map((source) => {
+    const abstract = source.pmid ? abstracts.get(String(source.pmid)) : "";
+    return abstract ? { ...source, content: abstract } : source;
+  });
+}
+
 async function searchPubMed(query) {
-  const tool = mailtoTool();
-  const common = `tool=dkai_student_portal&email=${encodeURIComponent(tool)}`;
+  const common = ncbiCommon();
   const searchUrl =
     `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax=${MAX_ANSWERS}&sort=relevance&term=${encodeURIComponent(query)}&${common}`;
   const searchRes = await fetch(searchUrl, { headers: { accept: "application/json" } });
@@ -100,7 +151,12 @@ async function searchPubMed(query) {
       pmid: String(pmid),
     });
   }
-  return sources;
+  try {
+    return await attachPubMedAbstracts(sources);
+  } catch (err) {
+    console.error("pubmed abstract fetch failed", err.message);
+    return sources;
+  }
 }
 
 async function searchTavily(query) {
@@ -245,6 +301,307 @@ function mergeSources(...lists) {
   return out;
 }
 
+function canonicalSourceKey(url) {
+  try {
+    const parsed = new URL(url);
+    let host = parsed.hostname.toLowerCase();
+    if (host.startsWith("www.")) host = host.slice(4);
+    const path = parsed.pathname.replace(/\/+$/, "") || "/";
+    return `${host}${path}`;
+  } catch {
+    return "";
+  }
+}
+
+function publicSource(source) {
+  return {
+    title: source.title || "Medical source",
+    url: source.url,
+    published: source.published || null,
+  };
+}
+
+function sourceIndex(sources) {
+  const indexed = new Map();
+  for (const source of sources) {
+    const key = canonicalSourceKey(source?.url);
+    if (key) indexed.set(key, source);
+  }
+  return indexed;
+}
+
+function citedSource(url, indexed) {
+  const source = indexed.get(canonicalSourceKey(url));
+  return source ? publicSource(source) : null;
+}
+
+function groundedClaims(items, indexed) {
+  const kept = [];
+  const seen = new Set();
+  for (const item of items || []) {
+    if (!item || typeof item !== "object") continue;
+    const text = String(item.text || "").replace(/\s+/g, " ").trim();
+    const source = citedSource(item.url, indexed);
+    if (!text || !source) continue;
+    const key = `${canonicalSourceKey(source.url)} ${text.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push({ text, source });
+  }
+  return kept;
+}
+
+function protocolHeading(value) {
+  const text = String(value || "").trim().toLowerCase();
+  if (text.includes("introduction")) return "Introduction";
+  if (text.includes("method")) return "Methods";
+  if (text.includes("result")) return "Results";
+  if (text.includes("discussion")) return "Discussion";
+  return null;
+}
+
+function parseJsonObject(text) {
+  const raw = String(text || "");
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  const snippet = raw.slice(start, end + 1).replace(/,(\s*[}\]])/g, "$1");
+  try {
+    const data = JSON.parse(snippet);
+    return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function sourcePrompt(query, sources) {
+  const numbered = sources
+    .map(
+      (source, index) =>
+        `[${index + 1}] ${source.title}\nURL: ${source.url}\n${String(source.content || "").slice(0, 1200)}`,
+    )
+    .join("\n\n");
+  return `Sources:\n${numbered}\n\nQuestion: ${query}`;
+}
+
+async function completeResearchJson(system, userText) {
+  const key = (process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || "").trim();
+  if (!key) return null;
+  const base = (process.env.OPENAI_BASE_URL || process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(
+    /\/$/,
+    "",
+  );
+  const response = await fetch(`${base}/chat/completions`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${key}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model: process.env.STUDENT_SEARCH_MODEL || "gpt-4o-mini",
+      temperature: 0.2,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: userText },
+      ],
+    }),
+  });
+  if (!response.ok) return null;
+  const data = await response.json();
+  return parseJsonObject(data?.choices?.[0]?.message?.content || "");
+}
+
+function groundSynthesis(data, sources) {
+  const indexed = sourceIndex(sources);
+  const synthesis = {
+    consensus: groundedClaims(data?.consensus, indexed),
+    controversies: groundedClaims(data?.controversies, indexed),
+    gaps: groundedClaims(data?.gaps, indexed),
+  };
+  if (!synthesis.consensus.length && !synthesis.controversies.length && !synthesis.gaps.length) return null;
+  return { synthesis, protocol: null };
+}
+
+function groundProtocol(data, sources) {
+  const indexed = sourceIndex(sources);
+  const picoRaw = data?.pico && typeof data.pico === "object" ? data.pico : {};
+  const pico = {};
+  for (const key of ["population", "intervention", "comparison", "outcome"]) {
+    const text = String(picoRaw[key] || "").replace(/\s+/g, " ").trim();
+    if (!text) return null;
+    pico[key] = text;
+  }
+  const order = { Introduction: 0, Methods: 1, Results: 2, Discussion: 3 };
+  const sections = [];
+  for (const item of data?.sections || []) {
+    if (!item || typeof item !== "object") continue;
+    const heading = protocolHeading(item.heading);
+    const text = String(item.text || "").replace(/\s+/g, " ").trim();
+    const sectionSources = [];
+    const seen = new Set();
+    for (const url of item.urls || []) {
+      const source = citedSource(url, indexed);
+      if (!source) continue;
+      const key = canonicalSourceKey(source.url);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      sectionSources.push(source);
+    }
+    if (!heading || !text || !sectionSources.length) continue;
+    sections.push({ heading, text, sources: sectionSources });
+  }
+  sections.sort((left, right) => order[left.heading] - order[right.heading]);
+  if (!sections.length) return null;
+  return { synthesis: null, protocol: { pico, sections } };
+}
+
+function fallbackSynthesis(sources) {
+  return {
+    synthesis: {
+      consensus: sources.map((source) => {
+        const excerpt = String(source.content || "").replace(/\s+/g, " ").trim().slice(0, 500);
+        return {
+          text: excerpt || source.title,
+          source: publicSource(source),
+        };
+      }),
+      controversies: [],
+      gaps: [],
+    },
+    protocol: null,
+  };
+}
+
+function fallbackProtocol(query, sources) {
+  return {
+    synthesis: null,
+    protocol: {
+      pico: {
+        population: "Population described in the retrieved studies.",
+        intervention: query.slice(0, 300),
+        comparison: "Comparison arm reported by the retrieved studies.",
+        outcome: "Primary outcome reported by the retrieved studies.",
+      },
+      sections: [
+        {
+          heading: "Introduction",
+          text: `Start from these ${sources.length} retrieved paper${sources.length === 1 ? "" : "s"}. Use their stated populations, comparisons, and outcomes.`,
+          sources: sources.slice(0, 5).map(publicSource),
+        },
+      ],
+    },
+  };
+}
+
+const SYNTHESIS_SYSTEM =
+  "You write a literature synthesis for a medical student. Use only the numbered sources. " +
+  "Return one JSON object and nothing else. Keys: title, consensus, controversies, gaps. " +
+  "Each of those three arrays contains objects with keys text and url. " +
+  "The url must be copied exactly from a source. " +
+  "consensus states points of agreement. controversies states disagreements. gaps states open questions. " +
+  "Drop any statement you cannot tie to a source URL. Do not invent citations.";
+
+const PROTOCOL_SYSTEM =
+  "You draft a study protocol outline for a medical student. Use only the numbered sources. " +
+  "Return one JSON object and nothing else. Keys: title, pico, sections. " +
+  "pico has keys population, intervention, comparison, outcome. " +
+  "sections is an array of objects with keys heading, text, and urls. " +
+  "heading is one of Introduction, Methods, Results, Discussion. " +
+  "Every url must be copied exactly from a source. " +
+  "Omit a section you cannot support with at least one source URL. Do not invent citations.";
+
+async function draftGroundedBrief(mode, query, sources) {
+  const system = mode === "protocol" ? PROTOCOL_SYSTEM : SYNTHESIS_SYSTEM;
+  const prompt = sourcePrompt(query, sources);
+  let data = await completeResearchJson(system, prompt);
+  if (!data) return null;
+  let grounded = mode === "protocol" ? groundProtocol(data, sources) : groundSynthesis(data, sources);
+  if (grounded) return { title: String(data.title || "").replace(/\s+/g, " ").trim(), body: grounded };
+  data = await completeResearchJson(
+    "Return one valid JSON object and nothing else. Keep the same content and source URLs.",
+    JSON.stringify(data).slice(0, 6000),
+  );
+  if (!data) return null;
+  grounded = mode === "protocol" ? groundProtocol(data, sources) : groundSynthesis(data, sources);
+  if (!grounded) return null;
+  return { title: String(data.title || "").replace(/\s+/g, " ").trim(), body: grounded };
+}
+
+async function retrieveMedicalSources(query) {
+  let pubmed = [];
+  let tavily = [];
+  let pubmedFailed = false;
+  try {
+    pubmed = await searchPubMed(query);
+  } catch (err) {
+    pubmedFailed = true;
+    console.error("pubmed search failed", err.message);
+  }
+  try {
+    tavily = await searchTavily(query);
+  } catch (err) {
+    console.error("tavily search failed", err.message);
+  }
+  return {
+    sources: mergeSources(pubmed, tavily),
+    pubmedCount: pubmed.length,
+    pubmedFailed,
+  };
+}
+
+function emptyResearch(accepted, notice, query, mode) {
+  return { accepted, notice, query, mode, brief: null };
+}
+
+export async function buildResearchBrief(rawQuery, rawMode) {
+  const mode = rawMode === "protocol" ? "protocol" : "synthesis";
+  const query = String(rawQuery || "").replace(/\s+/g, " ").trim();
+  if (!query) return emptyResearch(false, "Enter a medical research question.", "", mode);
+  if (query.length > MAX_QUERY_CHARS) return emptyResearch(false, "That question is too long.", query, mode);
+  if (!isMedicalQuery(query)) {
+    return emptyResearch(false, "This feature only answers medical and healthcare questions.", query, mode);
+  }
+
+  const retrieved = await retrieveMedicalSources(query);
+  if (!retrieved.sources.length) {
+    return emptyResearch(
+      true,
+      retrieved.pubmedFailed
+        ? "PubMed could not be reached. Try again in a moment."
+        : "No medical sources were found for this question.",
+      query,
+      mode,
+    );
+  }
+
+  let drafted = null;
+  try {
+    drafted = await draftGroundedBrief(mode, query, retrieved.sources);
+  } catch (err) {
+    console.error("research brief synthesize failed", err.message);
+  }
+  const body = drafted?.body || (mode === "protocol" ? fallbackProtocol(query, retrieved.sources) : fallbackSynthesis(retrieved.sources));
+  const title = drafted?.title || query.slice(0, 180);
+  const pubmedCount = retrieved.sources.filter((source) => /pubmed\.ncbi\.nlm\.nih\.gov/i.test(source.url)).length;
+  const sourceLabel = `${retrieved.sources.length} retrieved source${retrieved.sources.length === 1 ? "" : "s"}`;
+  return {
+    accepted: true,
+    notice: drafted
+      ? `Cited brief from ${sourceLabel} (${pubmedCount} PubMed).`
+      : pubmedCount > 0
+        ? `PubMed returned ${pubmedCount} paper${pubmedCount === 1 ? "" : "s"}. Claims quote the retrieved records.`
+        : `Retrieved ${sourceLabel}. Claims quote the retrieved records.`,
+    query,
+    mode,
+    brief: {
+      title,
+      sources: retrieved.sources.map(publicSource),
+      body,
+      disclaimer: RESEARCH_DISCLAIMER,
+    },
+  };
+}
+
 export async function runMedicalSearch(rawQuery) {
   const query = String(rawQuery || "").replace(/\s+/g, " ").trim();
   if (!query) {
@@ -262,21 +619,8 @@ export async function runMedicalSearch(rawQuery) {
     };
   }
 
-  let pubmed = [];
-  let tavily = [];
-  try {
-    pubmed = await searchPubMed(query);
-  } catch (err) {
-    console.error("pubmed search failed", err.message);
-  }
-  try {
-    tavily = await searchTavily(query);
-  } catch (err) {
-    console.error("tavily search failed", err.message);
-  }
-
-  // Prefer PubMed citations first so students see pubmed.ncbi.nlm.nih.gov links.
-  const sources = mergeSources(pubmed, tavily);
+  const retrieved = await retrieveMedicalSources(query);
+  const sources = retrieved.sources;
   if (!sources.length) {
     return {
       accepted: true,
