@@ -39,7 +39,7 @@ import {
   notifyDirectChanged,
   notifyRoomChanged,
 } from "./studentRealtime.mjs";
-import { runMedicalSearch } from "./medicalSearch.mjs";
+import { buildResearchBrief, runMedicalSearch } from "./medicalSearch.mjs";
 import {
   deleteAnalyserStored,
   excerptFromUpload,
@@ -1884,52 +1884,49 @@ export function mountStudentApiRoutes(app) {
     return res.json(item);
   });
 
-  app.post("/api/student/research", (req, res) => {
+  app.post("/api/student/research", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const query = String(req.body?.query || "").trim();
     const mode = String(req.body?.mode || "synthesis");
-    const brief = {
-      id: crypto.randomUUID(),
-      mode,
-      query,
-      title: query.slice(0, 80) || "Research brief",
-      sources: [],
-      body: {
-        synthesis:
-          mode === "synthesis"
-            ? {
-                consensus: [
-                  {
-                    text: `Outline the consensus around “${query}” from textbooks and recent reviews.`,
-                    source: { title: "Study scaffold", url: null, published: null },
-                  },
-                ],
-                controversies: [],
-                gaps: [],
-              }
-            : null,
-        protocol:
-          mode === "protocol"
-            ? {
-                pico: {
-                  population: "Medical students / patients as specified",
-                  intervention: query || "Intervention",
-                  comparison: "Standard care",
-                  outcome: "Clinically meaningful endpoint",
-                },
-                sections: [{ heading: "Methods sketch", text: "Define inclusion, endpoints, and sample size next.", sources: [] }],
-              }
-            : null,
-      },
-      disclaimer: "Educational scaffold only. Connect platform research APIs for cited literature.",
-      created_at: new Date().toISOString(),
-      user_id: user.user_id,
-    };
-    store.research_briefs[brief.id] = brief;
-    writeStore(store);
-    return res.json({ accepted: true, notice: null, query, mode, brief });
+    if (mode !== "synthesis" && mode !== "protocol") {
+      return res.status(400).json({ detail: "Choose a valid research mode." });
+    }
+    try {
+      const built = await buildResearchBrief(req.body?.query, mode);
+      if (!built.brief) {
+        return res.json({
+          accepted: built.accepted,
+          notice: built.notice,
+          query: built.query,
+          mode: built.mode,
+          brief: null,
+        });
+      }
+      const store = ensurePlatformChannels(readStore());
+      const brief = {
+        id: crypto.randomUUID(),
+        mode: built.mode,
+        query: built.query,
+        title: built.brief.title,
+        sources: built.brief.sources,
+        body: built.brief.body,
+        disclaimer: built.brief.disclaimer,
+        created_at: new Date().toISOString(),
+        user_id: user.user_id,
+      };
+      store.research_briefs[brief.id] = brief;
+      writeStore(store);
+      return res.json({
+        accepted: true,
+        notice: built.notice,
+        query: built.query,
+        mode: built.mode,
+        brief,
+      });
+    } catch (err) {
+      console.error("research brief failed", err.message);
+      return res.status(503).json({ detail: "Medical literature search is unavailable right now." });
+    }
   });
 
   app.get("/api/student/research/briefs", (req, res) => {
