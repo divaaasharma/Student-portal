@@ -7,9 +7,9 @@ import {
   fetchChannelMessages,
   fetchSavedStudentChat,
   joinStudentCommunityChannel,
-  pinStudentChat,
+  pinCommunityMessage,
   postChannelMessage,
-  unpinStudentChat,
+  unpinCommunityMessage,
 } from "../../../../api/student";
 import { readModerationWarning, type CommunityModerationWarning } from "../../../../api/communityModeration";
 import type { StudentChatMessage, StudentCommunityChannel, StudentCommunityMessage } from "../../types";
@@ -494,8 +494,11 @@ const ChannelChat: React.FC<{ moderationRevision?: number }> = ({ moderationRevi
 
   const togglePin = async (message: StudentChatMessage) => {
     setSendError(null);
+    setSendStatus(null);
     try {
-      const updated = message.saved ? await unpinStudentChat(message.id) : await pinStudentChat(message.id);
+      const updated = message.saved
+        ? await unpinCommunityMessage(message.id)
+        : await pinCommunityMessage(message.id);
       if (!currentRoom.current) return;
       mutationRevision.current += 1;
       setMessages((current) => current.map((row) => (row.id === updated.id ? { ...row, saved: updated.saved } : row)));
@@ -505,11 +508,12 @@ const ChannelChat: React.FC<{ moderationRevision?: number }> = ({ moderationRevi
         }
         return current.filter((row) => row.id !== updated.id);
       });
+      setSendStatus(updated.saved ? "Saved to your notes. See Dashboard → Saved notes." : "Removed from saved notes.");
     } catch (err: unknown) {
       if (!currentRoom.current) return;
       const detail = errorText(err, "The bookmark could not be updated.");
+      setSendError(detail);
       if (savedOpen) setSavedError(detail);
-      else setSendError(detail);
     }
   };
 

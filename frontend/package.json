@@ -29,11 +29,13 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:all": "npm run api & npm run dev",
     "start": "vite",
     "api": "PORT=8000 node server.mjs",
     "build": "tsc && vite build",
     "serve": "node server.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:pins": "node messagePins.test.mjs"
   },
   "devDependencies": {
     "@tailwindcss/typography": "^0.5.20",

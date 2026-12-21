@@ -7,6 +7,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { answerFromSharedDocument } from "./documentGrounding.mjs";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_EXCERPT = 20_000;
@@ -245,7 +246,7 @@ export function serializeMessage(message) {
   };
 }
 
-async function openaiChat({ system, userContent }) {
+async function openaiChat({ system, userContent, temperature = 0.2, max_tokens = 1200 }) {
   const key = (process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || "").trim();
   const base = (process.env.OPENAI_BASE_URL || process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
   const model = process.env.OPENAI_MODEL || process.env.LLM_MODEL || "gpt-4o-mini";
@@ -258,8 +259,8 @@ async function openaiChat({ system, userContent }) {
     },
     body: JSON.stringify({
       model,
-      temperature: 0.2,
-      max_tokens: 1200,
+      temperature,
+      max_tokens,
       messages: [
         { role: "system", content: system },
         { role: "user", content: userContent },
@@ -372,16 +373,13 @@ export async function groundedAnswer({ kind, question, extractedText, imageBytes
     return answer;
   }
 
-  const source = (extractedText || "").trim() || "[No text could be extracted from this file.]";
-  const userContent =
-    `Document text:\n${source}\n\nAnswer the question using only this document text.\n\nQuestion: ${question}`;
-  try {
-    const answer = await openaiChat({ system: STUDY_SYSTEM, userContent });
-    if (answer) return answer;
-  } catch (err) {
-    console.error("analyser llm failed; using local excerpt", err.message);
-  }
-  return localExcerptAnswer(question, extractedText);
+  const openai = (params) => openaiChat(params);
+  return answerFromSharedDocument({
+    question,
+    extractedText,
+    openaiChat: openai,
+    temperature: 0,
+  });
 }
 
 /** Parse multipart/form-data and return { fields, file?: { filename, contentType, data } }. */

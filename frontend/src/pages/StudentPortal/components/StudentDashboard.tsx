@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bone, FileSearch, GraduationCap, MessagesSquare, Search, Stethoscope, UserRound } from "lucide-react";
-import { fetchAnalyserDocuments, fetchStudentWorkspace } from "../../../api/student";
+import { fetchAnalyserDocuments, fetchStudentWorkspace, STUDENT_WORKSPACE_CHANGED } from "../../../api/student";
 import { STUDENT_WORKSPACE_TITLE, type StudentAnalyserDocument, type StudentWorkspace } from "../types";
 import { STUDENT_PATHS } from "../routes";
 import { useStudentSession } from "../session";
@@ -59,9 +59,8 @@ const TIPS = [
   { label: "Microcytic anemia differential", q: "Differential diagnosis of microcytic anemia" },
 ];
 
-const STATS: Array<{ key: keyof Pick<StudentWorkspace, "streak_days" | "chat_messages" | "documents" | "saved_notes">; label: string }> = [
+const STATS: Array<{ key: keyof Pick<StudentWorkspace, "streak_days" | "documents" | "saved_notes">; label: string }> = [
   { key: "streak_days", label: "Day streak" },
-  { key: "chat_messages", label: "Chat posts" },
   { key: "documents", label: "Documents" },
   { key: "saved_notes", label: "Saved notes" },
 ];
@@ -73,6 +72,15 @@ const StudentDashboard: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
+    const refreshWorkspace = () => {
+      fetchStudentWorkspace()
+        .then((row) => {
+          if (!cancelled) setWorkspace(row);
+        })
+        .catch(() => {
+          if (!cancelled) setWorkspace(null);
+        });
+    };
     fetchAnalyserDocuments()
       .then((rows) => {
         if (!cancelled) setDocuments(rows.slice(0, 3));
@@ -80,15 +88,18 @@ const StudentDashboard: React.FC = () => {
       .catch(() => {
         if (!cancelled) setDocuments([]);
       });
-    fetchStudentWorkspace()
-      .then((row) => {
-        if (!cancelled) setWorkspace(row);
-      })
-      .catch(() => {
-        if (!cancelled) setWorkspace(null);
-      });
+    refreshWorkspace();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshWorkspace();
+    };
+    window.addEventListener("focus", refreshWorkspace);
+    window.addEventListener(STUDENT_WORKSPACE_CHANGED, refreshWorkspace);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", refreshWorkspace);
+      window.removeEventListener(STUDENT_WORKSPACE_CHANGED, refreshWorkspace);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
 
@@ -131,15 +142,59 @@ const StudentDashboard: React.FC = () => {
         </ul>
       </section>
 
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {STATS.map((stat) => (
-          <div key={stat.key} className={`${card} px-4 py-3`}>
-            <p className="text-2xl font-semibold text-[var(--sp-ink)]">{workspace?.[stat.key] ?? 0}</p>
-            <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-[var(--sp-ink-soft)]">
-              {stat.label}
-            </p>
-          </div>
-        ))}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {STATS.map((stat) => {
+          const value = workspace?.[stat.key] ?? 0;
+          const label = (
+            <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-[var(--sp-ink-soft)]">{stat.label}</p>
+          );
+          if (stat.key === "streak_days") {
+            const active = value > 0;
+            return (
+              <Link
+                key={stat.key}
+                to={STUDENT_PATHS.calendar}
+                className={[
+                  card,
+                  "px-4 py-3 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-action)]",
+                  active
+                    ? "border-emerald-500/50 bg-emerald-500/10 hover:border-emerald-600"
+                    : "hover:border-[var(--sp-action)]",
+                ].join(" ")}
+                aria-label={`${value} day streak. Open calendar.`}
+              >
+                <p className={["text-2xl font-semibold", active ? "text-emerald-700 dark:text-emerald-400" : "text-[var(--sp-ink)]"].join(" ")}>
+                  {value}
+                  {active && <span className="ml-1.5 text-base font-bold text-emerald-600 dark:text-emerald-400">●</span>}
+                </p>
+                {label}
+                <p className={`mt-2 text-[11px] font-semibold ${active ? "text-emerald-700 dark:text-emerald-400" : "text-[var(--sp-action)]"}`}>
+                  Open calendar
+                </p>
+              </Link>
+            );
+          }
+          if (stat.key === "saved_notes") {
+            return (
+              <Link
+                key={stat.key}
+                to={STUDENT_PATHS.savedNotes}
+                className={`${card} px-4 py-3 transition hover:border-[var(--sp-action)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-action)]`}
+                aria-label={`${value} saved notes. View all.`}
+              >
+                <p className="text-2xl font-semibold text-[var(--sp-ink)]">{value}</p>
+                {label}
+                <p className="mt-2 text-[11px] font-semibold text-[var(--sp-action)]">View all</p>
+              </Link>
+            );
+          }
+          return (
+            <div key={stat.key} className={`${card} px-4 py-3`}>
+              <p className="text-2xl font-semibold text-[var(--sp-ink)]">{value}</p>
+              {label}
+            </div>
+          );
+        })}
       </section>
 
       <section className="grid gap-3 sm:grid-cols-2">

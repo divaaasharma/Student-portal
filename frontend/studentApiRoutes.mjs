@@ -11,6 +11,7 @@ import {
   flushStore,
   publicProfile,
   readStore,
+  reloadStoreIfRemote,
   writeStore,
   userFromSession,
 } from "./studentStore.mjs";
@@ -18,8 +19,21 @@ import {
   communityDbEnabled,
   ensureCommunityDb,
   insertCommunityMessage,
+  getCommunityMessagesByIds,
+  listCommunityActivityTimestamps,
   listCommunityMessages,
 } from "./communityDb.mjs";
+import {
+  findMessageById,
+  MAX_PINS_PER_USER,
+  migrateLegacyChatPins,
+  pinnedIdSet,
+  pruneUnavailablePins,
+  sanitizeMessageId,
+  setMessagePinned,
+  unavailablePinStub,
+  withSavedFlags,
+} from "./messagePins.mjs";
 import {
   AVA_TTS_MODEL,
   AVA_TTS_SPEED,
@@ -178,6 +192,9 @@ function ensurePlatformChannels(store) {
   if (!store.documents) store.documents = {};
   if (!store.analyser_messages) store.analyser_messages = {};
   if (!store.chat_messages) store.chat_messages = {};
+  if (!store.message_pins) store.message_pins = {};
+  if (!store.message_pin_snapshots) store.message_pin_snapshots = {};
+  if (!store.direct_thread_pins) store.direct_thread_pins = {};
   if (!store.research_briefs) store.research_briefs = {};
   if (!store.study_decks) store.study_decks = {};
   if (!store.lecture_notes) store.lecture_notes = {};
@@ -685,6 +702,217 @@ function slugify(name) {
   return `${base || "group"}-${crypto.randomBytes(3).toString("hex")}`;
 }
 
+function localDayKey(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function streakFromDayKeys(dayKeys) {
+  const days = new Set(dayKeys.filter(Boolean));
+  if (!days.size) return 0;
+  const now = new Date();
+  const todayKey = localDayKey(now.toISOString());
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yesterdayKey = localDayKey(yesterday.toISOString());
+  let cursor = days.has(todayKey) ? new Date(now) : days.has(yesterdayKey) ? yesterday : null;
+  if (!cursor) return 0;
+  let count = 0;
+  while (true) {
+    const key = localDayKey(cursor.toISOString());
+    if (!days.has(key)) break;
+    count += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return count;
+}
+
+function messageAuthorId(message) {
+  return message?.author?.id || message?.author?.user_id || message?.author_id || null;
+}
+
+/** Mirror Python workspace_service: community posts, DMs, analyser uploads (+ legacy chat). */
+function workspaceActivityDayKeys(store, userId) {
+  const keys = [];
+  for (const messages of Object.values(store.channel_messages || {})) {
+    for (const m of messages || []) {
+      if (messageAuthorId(m) === userId) keys.push(localDayKey(m.created_at));
+    }
+  }
+  for (const messages of Object.values(store.direct_messages || {})) {
+    for (const m of messages || []) {
+      if (messageAuthorId(m) === userId) keys.push(localDayKey(m.created_at));
+    }
+  }
+  for (const m of Object.values(store.chat_messages || {})) {
+    if (m.author_id === userId) keys.push(localDayKey(m.created_at));
+  }
+  for (const doc of Object.values(store.documents || {})) {
+    if (doc.user_id === userId) keys.push(localDayKey(doc.created_at));
+  }
+  for (const [docId, msgs] of Object.entries(store.analyser_messages || {})) {
+    const doc = store.documents?.[docId];
+    if (!doc || doc.user_id !== userId) continue;
+    for (const m of msgs || []) {
+      if (m.role === "user") keys.push(localDayKey(m.created_at));
+    }
+  }
+  return keys;
+}
+
+async function persistStoreChanges(store, dirty, context) {
+  if (!dirty) return;
+  writeStore(store);
+  try {
+    await flushStore();
+  } catch (err) {
+    console.error(`${context}: store save failed`, err.message);
+  }
+}
+
+async function resolvePinnedMessages(store, userId) {
+  let dirty = migrateLegacyChatPins(store, userId);
+  const pinned = [...pinnedIdSet(store, userId)];
+  const merged = new Map();
+  for (const id of pinned) {
+    const live = findMessageById(store, id);
+    if (live) merged.set(id, { ...live, saved: true });
+    else if (store.message_pin_snapshots?.[userId]?.[id]) {
+      merged.set(id, { ...store.message_pin_snapshots[userId][id], saved: true });
+    }
+  }
+  const missing = pinned.filter((id) => !merged.has(id));
+  if (missing.length && communityDbEnabled()) {
+    try {
+      await ensureCommunityDb();
+      const fromDb = await getCommunityMessagesByIds(missing);
+      for (const row of fromDb) {
+        merged.set(row.id, { ...row, saved: true });
+        const saved = setMessagePinned(store, userId, row.id, true, row);
+        if (saved.ok) dirty = true;
+      }
+      const stillMissing = missing.filter((id) => !merged.has(id));
+      for (const id of stillMissing) {
+        merged.set(id, { ...unavailablePinStub(id), saved: true });
+      }
+    } catch (err) {
+      console.error("saved notes: community lookup failed", err.message);
+      for (const id of missing) {
+        if (!merged.has(id)) merged.set(id, { ...unavailablePinStub(id), saved: true });
+      }
+    }
+  } else {
+    for (const id of missing) {
+      merged.set(id, { ...unavailablePinStub(id), saved: true });
+    }
+  }
+  const messages = [...merged.values()].sort((a, b) =>
+    String(b.created_at || "").localeCompare(String(a.created_at || "")),
+  );
+  return { messages, dirty };
+}
+
+function userCanPinMessage(store, user, message) {
+  const slug = message?.channel_slug;
+  if (!slug) return true;
+  const channel = store.channels?.[slug];
+  if (!channel || channel.is_archived) return false;
+  ensureMember(store, slug, user.user_id, "member");
+  return true;
+}
+
+function pinAuthorProfile(store, userId) {
+  const row = Object.values(store.users || {}).find((user) => user.user_id === userId);
+  return { id: userId, full_name: row?.full_name || "Student" };
+}
+
+function listDirectThreadPins(store, threadId) {
+  const rows = store.direct_thread_pins?.[threadId] || [];
+  return rows.map((row) => ({
+    message_id: row.message_id,
+    pinned_by: pinAuthorProfile(store, row.pinned_by),
+    pinned_at: row.pinned_at,
+  }));
+}
+
+async function storeForRequest() {
+  await reloadStoreIfRemote();
+  return ensurePlatformChannels(readStore());
+}
+
+async function lookupMessageForPin(store, messageId) {
+  const id = sanitizeMessageId(messageId);
+  if (!id) return null;
+  const found = findMessageById(store, id);
+  if (found) return found;
+  if (!communityDbEnabled()) return null;
+  try {
+    await ensureCommunityDb();
+    return (await getCommunityMessagesByIds([id]))[0] || null;
+  } catch (err) {
+    console.error("study note lookup failed", err.message);
+    return null;
+  }
+}
+
+async function applyStudyNotePin(req, res, pinned) {
+  const user = requireLocalStudent(req, res);
+  if (!user) return;
+  const messageId = sanitizeMessageId(req.params.messageId);
+  if (!messageId) {
+    return res.status(400).json({ detail: "Invalid message id." });
+  }
+  const store = await storeForRequest();
+  if (!pinned) {
+    setMessagePinned(store, user.user_id, messageId, false);
+    const legacy = store.chat_messages?.[messageId];
+    if (legacy) legacy.saved = false;
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("study note save failed", err.message);
+      return res.status(503).json({ detail: "Could not update that note. Try again." });
+    }
+    const existing =
+      findMessageById(store, messageId) ||
+      store.message_pin_snapshots?.[user.user_id]?.[messageId] ||
+      unavailablePinStub(messageId);
+    return res.json({ ...existing, saved: false });
+  }
+  const message = await lookupMessageForPin(store, messageId);
+  if (!message) {
+    return res.status(404).json({
+      detail: "Message not found. Reload the room and try again.",
+    });
+  }
+  if (!userCanPinMessage(store, user, message)) {
+    return res.status(403).json({ detail: "You cannot save notes from that room." });
+  }
+  const result = setMessagePinned(store, user.user_id, messageId, true, message);
+  if (!result.ok && result.reason === "limit") {
+    return res.status(400).json({
+      detail: `You can save up to ${MAX_PINS_PER_USER} study notes. Remove one before adding another.`,
+    });
+  }
+  if (!result.ok) {
+    return res.status(400).json({ detail: "Could not save that note." });
+  }
+  migrateLegacyChatPins(store, user.user_id);
+  writeStore(store);
+  try {
+    await flushStore();
+  } catch (err) {
+    console.error("study note save failed", err.message);
+    return res.status(503).json({ detail: "Could not save that note. Try again." });
+  }
+  const snapshot = store.message_pin_snapshots?.[user.user_id]?.[messageId];
+  return res.json({ ...(snapshot || message), saved: true });
+}
+
 export function mountStudentApiRoutes(app) {
   // ---- identity / workspace ----
   app.get("/api/student/me", (req, res) => {
@@ -693,18 +921,27 @@ export function mountStudentApiRoutes(app) {
     return res.json(publicProfile(user));
   });
 
-  app.get("/api/student/workspace", (req, res) => {
+  app.get("/api/student/workspace", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const store = ensurePlatformChannels(readStore());
+    const store = await storeForRequest();
     const docs = Object.values(store.documents || {}).filter((d) => d.user_id === user.user_id);
-    const chats = Object.values(store.chat_messages || {}).filter((m) => m.author_id === user.user_id);
+    const activityKeys = workspaceActivityDayKeys(store, user.user_id);
+    if (communityDbEnabled()) {
+      try {
+        const stamps = await listCommunityActivityTimestamps(user.user_id);
+        for (const iso of stamps) activityKeys.push(localDayKey(iso));
+      } catch (err) {
+        console.error("workspace streak: community activity lookup failed", err.message);
+      }
+    }
+    const { dirty } = await resolvePinnedMessages(store, user.user_id);
+    await persistStoreChanges(store, dirty, "workspace");
     return res.json({
       ...publicProfile(user),
-      streak_days: 1,
-      chat_messages: chats.length,
+      streak_days: streakFromDayKeys(activityKeys),
       documents: docs.length,
-      saved_notes: chats.filter((m) => m.saved).length,
+      saved_notes: pinnedIdSet(store, user.user_id).size,
     });
   });
 
@@ -1038,7 +1275,7 @@ export function mountStudentApiRoutes(app) {
   app.get("/api/student/community/channels/:slug/messages", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const store = ensurePlatformChannels(readStore());
+    const store = await storeForRequest();
     const channel = store.channels[req.params.slug];
     if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
     ensureMember(store, channel.slug, user.user_id, "member");
@@ -1055,9 +1292,12 @@ export function mountStudentApiRoutes(app) {
     }
     return res.json({
       channel: channelPayload(channel, true, store.channel_members[`${channel.slug}:${user.user_id}`]?.role || "member"),
-      messages,
+      messages: withSavedFlags(store, user.user_id, messages),
     });
   });
+
+  app.post("/api/student/community/messages/:messageId/pin", async (req, res) => applyStudyNotePin(req, res, true));
+  app.delete("/api/student/community/messages/:messageId/pin", async (req, res) => applyStudyNotePin(req, res, false));
 
   app.post("/api/student/community/channels/:slug/messages", async (req, res) => {
     const user = requireLocalStudent(req, res);
@@ -1313,6 +1553,7 @@ export function mountStudentApiRoutes(app) {
     if (allHidden) {
       delete store.direct_threads[thread.id];
       delete store.direct_messages[thread.id];
+      delete store.direct_thread_pins[thread.id];
     }
     writeStore(store);
     try {
@@ -1325,13 +1566,13 @@ export function mountStudentApiRoutes(app) {
     return res.json({ ok: true, deleted: true, thread_id: thread.id });
   });
 
-  app.get("/api/student/messages/:threadId", (req, res) => {
+  app.get("/api/student/messages/:threadId", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     if (req.params.threadId === "realtime" || req.params.threadId === "ws") {
       return res.status(404).json({ detail: "Not found" });
     }
-    const store = ensurePlatformChannels(readStore());
+    const store = await storeForRequest();
     const thread = store.direct_threads[req.params.threadId];
     if (!thread || !thread.member_ids.includes(user.user_id)) {
       return res.status(404).json({ detail: "Thread not found" });
@@ -1340,8 +1581,8 @@ export function mountStudentApiRoutes(app) {
       return res.status(404).json({ detail: "Thread not found" });
     }
     return res.json({
-      messages: store.direct_messages[thread.id] || [],
-      pins: [],
+      messages: withSavedFlags(store, user.user_id, store.direct_messages[thread.id] || []),
+      pins: listDirectThreadPins(store, thread.id),
     });
   });
 
@@ -1363,16 +1604,58 @@ export function mountStudentApiRoutes(app) {
     return res.json({ ok: true });
   });
 
-  app.put("/api/student/messages/:threadId/pins/:messageId", (req, res) => {
+  app.put("/api/student/messages/:threadId/pins/:messageId", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json({ ok: true });
+    const store = await storeForRequest();
+    const thread = store.direct_threads[req.params.threadId];
+    if (!thread || !thread.member_ids.includes(user.user_id)) {
+      return res.status(404).json({ detail: "Thread not found" });
+    }
+    const messageId = sanitizeMessageId(req.params.messageId);
+    const inThread = (store.direct_messages[thread.id] || []).some((row) => row.id === messageId);
+    if (!inThread) return res.status(404).json({ detail: "Message not found in this chat." });
+    if (!store.direct_thread_pins[thread.id]) store.direct_thread_pins[thread.id] = [];
+    const pins = store.direct_thread_pins[thread.id];
+    if (!pins.some((row) => row.message_id === messageId)) {
+      pins.push({
+        message_id: messageId,
+        pinned_by: user.user_id,
+        pinned_at: new Date().toISOString(),
+      });
+    }
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("direct thread pin failed", err.message);
+      return res.status(503).json({ detail: "Could not pin that message." });
+    }
+    return res.json({ ok: true, pins: listDirectThreadPins(store, thread.id) });
   });
 
-  app.delete("/api/student/messages/:threadId/pins/:messageId", (req, res) => {
+  app.delete("/api/student/messages/:threadId/pins/:messageId", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json({ ok: true });
+    const store = await storeForRequest();
+    const thread = store.direct_threads[req.params.threadId];
+    if (!thread || !thread.member_ids.includes(user.user_id)) {
+      return res.status(404).json({ detail: "Thread not found" });
+    }
+    const messageId = sanitizeMessageId(req.params.messageId);
+    if (store.direct_thread_pins[thread.id]) {
+      store.direct_thread_pins[thread.id] = store.direct_thread_pins[thread.id].filter(
+        (row) => row.message_id !== messageId,
+      );
+    }
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("direct thread unpin failed", err.message);
+      return res.status(503).json({ detail: "Could not unpin that message." });
+    }
+    return res.json({ ok: true, pins: listDirectThreadPins(store, thread.id) });
   });
 
   app.delete("/api/student/messages/:threadId/messages/:messageId", async (req, res) => {
@@ -1463,13 +1746,14 @@ export function mountStudentApiRoutes(app) {
     return res.json({ messages });
   });
 
-  app.get("/api/student/chat/saved", (req, res) => {
+  app.get("/api/student/chat/saved", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const messages = Object.values(store.chat_messages).filter(
-      (m) => m.author_id === user.user_id && m.saved,
-    );
+    const store = await storeForRequest();
+    const { messages, dirty: resolvedDirty } = await resolvePinnedMessages(store, user.user_id);
+    let dirty = resolvedDirty;
+    if (req.query?.prune === "1" && pruneUnavailablePins(store, user.user_id)) dirty = true;
+    await persistStoreChanges(store, dirty, "saved notes");
     return res.json({ messages });
   });
 
@@ -1496,25 +1780,8 @@ export function mountStudentApiRoutes(app) {
     return res.status(201).json(message);
   });
 
-  app.post("/api/student/chat/:messageId/pin", (req, res) => {
-    const user = requireLocalStudent(req, res);
-    if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const message = store.chat_messages[req.params.messageId];
-    if (message) message.saved = true;
-    writeStore(store);
-    return res.json(message || { id: req.params.messageId, saved: true });
-  });
-
-  app.delete("/api/student/chat/:messageId/pin", (req, res) => {
-    const user = requireLocalStudent(req, res);
-    if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const message = store.chat_messages[req.params.messageId];
-    if (message) message.saved = false;
-    writeStore(store);
-    return res.json(message || { id: req.params.messageId, saved: false });
-  });
+  app.post("/api/student/chat/:messageId/pin", async (req, res) => applyStudyNotePin(req, res, true));
+  app.delete("/api/student/chat/:messageId/pin", async (req, res) => applyStudyNotePin(req, res, false));
 
   app.get("/api/student/analyser/documents", (req, res) => {
     const user = requireLocalStudent(req, res);
@@ -2549,7 +2816,7 @@ export function mountStudentApiRoutes(app) {
     const startsAt = String(req.body?.starts_at || "").trim();
     const location = String(req.body?.location || "").trim() || null;
     if (!title || !startsAt) {
-      return res.status(400).json({ detail: "Add a title and time for the clinic reminder." });
+      return res.status(400).json({ detail: "Add a title and time for the reminder." });
     }
     const when = new Date(startsAt);
     if (Number.isNaN(when.getTime())) {
