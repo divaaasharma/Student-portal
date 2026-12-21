@@ -66,6 +66,8 @@ import {
   validateAnalyserUpload,
 } from "./analyserService.mjs";
 import { transcribeClip, transcriptionConfigured } from "./voiceTranscribe.mjs";
+import { voiceGatewayTextTurn, voiceOrchestratorEnabled } from "./voiceStack/gateway.mjs";
+import { attachVoiceAssistantWs } from "./voiceStack/gatewayWs.mjs";
 import {
   OpenAlexError,
   appraiseFromAbstracts,
@@ -911,6 +913,42 @@ async function applyStudyNotePin(req, res, pinned) {
   }
   const snapshot = store.message_pin_snapshots?.[user.user_id]?.[messageId];
   return res.json({ ...(snapshot || message), saved: true });
+}
+
+async function orchestratedVoiceTurn(utterance, user, language, activeFiles, store) {
+  const activityKeys = workspaceActivityDayKeys(store, user.user_id);
+  const streakDays = streakFromDayKeys(activityKeys);
+  return voiceGatewayTextTurn({
+    utterance,
+    user,
+    store,
+    language,
+    activeFiles,
+    chatJson: openaiChatCompletion,
+    deps: {
+      llmReply,
+      buildResearchBrief,
+      groundedAnswer,
+      readStore,
+      ensurePlatformChannels,
+      streakDays,
+    },
+  });
+}
+
+export function attachVoiceOrchestratorWs(httpServer) {
+  if (!httpServer || !voiceOrchestratorEnabled()) return;
+  attachVoiceAssistantWs(httpServer, {
+    sessionCookie: SESSION_COOKIE,
+    userFromSession,
+    onTextTurn: async (user, { text, language, activeFiles }) => {
+      const store = await storeForRequest();
+      const result = await orchestratedVoiceTurn(text, user, language, activeFiles, store);
+      if (!result?.text) throw new Error("Orchestrator returned no text");
+      return result;
+    },
+  });
+  console.log("voice assistant WS: /api/student/assistant/ws");
 }
 
 export function mountStudentApiRoutes(app) {
@@ -2889,10 +2927,18 @@ export function mountStudentApiRoutes(app) {
       });
       let reply;
       try {
-        const llm = await llmReply(transcript, user, language, activeFiles);
-        reply = llm
-          ? avaReply(llm, activeFiles.length ? ["voice", "llm", "lecture"] : ["voice", "llm"])
-          : localAssistantReply(transcript, user);
+        const store = await storeForRequest();
+        const orchestrated = voiceOrchestratorEnabled()
+          ? await orchestratedVoiceTurn(transcript, user, language, activeFiles, store)
+          : null;
+        if (orchestrated?.text) {
+          reply = avaReply(orchestrated.text, orchestrated.tools_used);
+        } else {
+          const llm = await llmReply(transcript, user, language, activeFiles);
+          reply = llm
+            ? avaReply(llm, activeFiles.length ? ["voice", "llm", "lecture"] : ["voice", "llm"])
+            : localAssistantReply(transcript, user);
+        }
       } catch (err) {
         console.error("assistant voice chat failed", err.message);
         reply = localAssistantReply(transcript, user);
