@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Local student API for Render. Platform upstream (health.dkaitech.com)
  * does not expose /api/student/* yet — every student route is handled here
  * so the portal stays live without the monorepo Python API.
@@ -122,25 +122,154 @@ function readMultipartFields(req) {
   });
 }
 
+const DIRECT_MAX_FILES = 8;
+const DIRECT_MAX_TOTAL = 50 * 1024 * 1024;
+const DIRECT_TYPES = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  pdf: "application/pdf",
+  txt: "text/plain",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
+
+function directError(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+function directExtension(filename) {
+  const base = String(filename || "").trim().split(/[/\\]/).pop() || "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "";
+  return base.slice(dot + 1).toLowerCase();
+}
+
+function directKind(contentType) {
+  if (String(contentType).startsWith("image/")) return "image";
+  if (String(contentType).startsWith("video/")) return "video";
+  return "document";
+}
+
+function publicDirectAttachment(item) {
+  return {
+    id: item.id,
+    filename: item.filename,
+    kind: item.kind,
+    content_type: item.content_type,
+    byte_size: item.byte_size,
+  };
+}
+
+function publicDirectMessage(message) {
+  const attachments = Array.isArray(message?.attachments)
+    ? message.attachments.filter((item) => item?.id && item?.filename).map(publicDirectAttachment)
+    : [];
+  return { ...message, attachments, attachment: attachments[0] || null };
+}
+
+function readDirectMultipart(req) {
+  return new Promise((resolve, reject) => {
+    const header = String(req.headers["content-type"] || "");
+    const match = header.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+    if (!match) {
+      reject(directError(400, "Invalid form data."));
+      return;
+    }
+    const boundary = Buffer.from(`--${(match[1] || match[2] || "").trim()}`);
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > DIRECT_MAX_TOTAL + 64 * 1024) {
+        reject(directError(413, "Attachments must total 50 MiB or less."));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("error", reject);
+    req.on("end", () => {
+      try {
+        const raw = Buffer.concat(chunks);
+        const fields = {};
+        const files = [];
+        let start = 0;
+        while (start < raw.length) {
+          const boundaryAt = raw.indexOf(boundary, start);
+          if (boundaryAt < 0) break;
+          let partStart = boundaryAt + boundary.length;
+          if (raw[partStart] === 0x2d && raw[partStart + 1] === 0x2d) break;
+          if (raw[partStart] === 0x0d && raw[partStart + 1] === 0x0a) partStart += 2;
+          const nextBoundary = raw.indexOf(boundary, partStart);
+          if (nextBoundary < 0) break;
+          let partEnd = nextBoundary;
+          if (partEnd >= 2 && raw[partEnd - 2] === 0x0d && raw[partEnd - 1] === 0x0a) partEnd -= 2;
+          const part = raw.subarray(partStart, partEnd);
+          const splitAt = part.indexOf(Buffer.from("\r\n\r\n"));
+          if (splitAt >= 0) {
+            const head = part.subarray(0, splitAt).toString("utf8");
+            const name = head.match(/name="([^"]+)"/)?.[1] || "";
+            const filename = head.match(/filename="([^"]*)"/)?.[1];
+            const body = part.subarray(splitAt + 4);
+            if (filename != null && (name === "files" || name === "file")) {
+              files.push(checkedDirectFile(filename, body));
+            } else if (name) {
+              fields[name] = body.toString("utf8");
+            }
+          }
+          start = nextBoundary;
+        }
+        resolve({ fields, files });
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
+}
+
+function checkedDirectFile(filename, bytes) {
+  const cleaned = String(filename || "").trim().split(/[/\\]/).pop() || "attachment";
+  const extension = directExtension(cleaned);
+  const contentType = DIRECT_TYPES[extension];
+  if (!contentType) throw directError(400, `${cleaned}: unsupported file type.`);
+  if (!bytes.length) throw directError(400, `${cleaned}: the file is empty.`);
+  const video = extension === "mp4" || extension === "webm" || extension === "mov";
+  const limit = video ? 25 * 1024 * 1024 : 10 * 1024 * 1024;
+  if (bytes.length > limit) throw directError(413, `${cleaned}: maximum size is ${limit / (1024 * 1024)} MiB.`);
+  return { filename: cleaned, bytes, contentType };
+}
+
 async function readMessageDraft(req) {
   const type = String(req.headers["content-type"] || "");
   if (type.includes("multipart/form-data")) {
-    const fields = await readMultipartFields(req);
-    // File bytes are not fully parsed by the lightweight multipart reader yet;
-    // count filename parts so attachment-only posts are accepted.
-    const header = String(req.headers["content-type"] || "");
-    const fileCount = (header.match(/filename=/gi) || []).length;
+    const parsed = await readDirectMultipart(req);
+    if (parsed.files.length > DIRECT_MAX_FILES) {
+      throw directError(400, "Choose no more than 8 attachments per message.");
+    }
+    const total = parsed.files.reduce((sum, file) => sum + file.bytes.length, 0);
+    if (total > DIRECT_MAX_TOTAL) throw directError(413, "Attachments must total 50 MiB or less.");
     return {
-      body: String(fields.body || fields.text || "").trim(),
-      clientMessageId: String(fields.client_message_id || "").trim(),
-      files: Array.from({ length: fileCount }, () => ({ name: "upload" })),
+      body: String(parsed.fields.body || parsed.fields.text || "").trim(),
+      clientMessageId: String(parsed.fields.client_message_id || "").trim(),
+      files: parsed.files,
     };
   }
-  const files = Array.isArray(req.files) ? req.files : req.file ? [req.file] : [];
   return {
     body: String(req.body?.body || req.body?.text || "").trim(),
     clientMessageId: String(req.body?.client_message_id || "").trim(),
-    files,
+    files: [],
   };
 }
 
@@ -1182,7 +1311,12 @@ export function mountStudentApiRoutes(app) {
     if (!thread || !thread.member_ids.includes(user.user_id)) {
       return res.status(404).json({ detail: "Thread not found" });
     }
-    const draft = await readMessageDraft(req);
+    let draft;
+    try {
+      draft = await readMessageDraft(req);
+    } catch (error) {
+      return res.status(error.status || 400).json({ detail: error.message || "Could not read that attachment." });
+    }
     const hasFiles = Array.isArray(draft.files) && draft.files.length > 0;
     if (!draft.body && !hasFiles) {
       return res.status(400).json({ detail: "Write a message or attach a file." });
@@ -1191,14 +1325,22 @@ export function mountStudentApiRoutes(app) {
       const existing = (store.direct_messages[thread.id] || []).find(
         (row) => row.client_message_id === draft.clientMessageId && row.author?.id === user.user_id,
       );
-      if (existing) return res.status(201).json(existing);
+      if (existing) return res.status(201).json(publicDirectMessage(existing));
     }
+    const attachments = draft.files.map((file) => ({
+      id: crypto.randomUUID(),
+      filename: file.filename,
+      kind: directKind(file.contentType),
+      content_type: file.contentType,
+      byte_size: file.bytes.length,
+      content_base64: file.bytes.toString("base64"),
+    }));
     const message = {
       id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
-      body: draft.body || (hasFiles ? "(attachment)" : ""),
-      attachment: null,
-      attachments: [],
+      body: draft.body || (hasFiles ? attachments[0].filename : ""),
+      attachment: attachments[0] || null,
+      attachments,
       author: publicProfile(user),
       topic: null,
       saved: false,
@@ -1212,7 +1354,7 @@ export function mountStudentApiRoutes(app) {
     };
     store.direct_messages[thread.id] = [...(store.direct_messages[thread.id] || []), message];
     thread.updated_at = message.created_at;
-    thread.preview = draft.body.slice(0, 120);
+    thread.preview = (draft.body || attachments[0]?.filename || "").slice(0, 120);
     // A new message restores the chat for anyone who previously deleted it.
     if (Array.isArray(thread.hidden_for) && thread.hidden_for.length) {
       thread.hidden_for = [];
@@ -1225,7 +1367,7 @@ export function mountStudentApiRoutes(app) {
       return res.status(503).json({ detail: "Personal chat could not be saved." });
     }
     notifyDirectChanged(thread.member_ids, thread.id);
-    return res.status(201).json(message);
+    return res.status(201).json(publicDirectMessage(message));
   }
 
   app.get("/api/student/messages", (req, res) => {
@@ -1340,9 +1482,29 @@ export function mountStudentApiRoutes(app) {
       return res.status(404).json({ detail: "Thread not found" });
     }
     return res.json({
-      messages: store.direct_messages[thread.id] || [],
+      messages: (store.direct_messages[thread.id] || []).map(publicDirectMessage),
       pins: [],
     });
+  });
+
+  app.get("/api/student/messages/:threadId/attachments/:messageId/:attachmentId", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = ensurePlatformChannels(readStore());
+    const thread = store.direct_threads[req.params.threadId];
+    if (!thread || !thread.member_ids.includes(user.user_id)) {
+      return res.status(404).json({ detail: "Thread not found" });
+    }
+    const message = (store.direct_messages[thread.id] || []).find((item) => item.id === req.params.messageId);
+    const attachment = message?.attachments?.find((item) => item.id === req.params.attachmentId);
+    if (!attachment?.content_base64) return res.status(404).json({ detail: "Attachment not found" });
+    const bytes = Buffer.from(String(attachment.content_base64), "base64");
+    const inline = String(attachment.content_type || "").startsWith("image/") || String(attachment.content_type || "").startsWith("video/");
+    const filename = String(attachment.filename || "attachment").replace(/["\r\n]/g, "");
+    res.setHeader("Content-Type", attachment.content_type || "application/octet-stream");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${filename}"`);
+    return res.send(bytes);
   });
 
   // UI posts FormData to /messages/:threadId (not /messages/:threadId/messages).
