@@ -139,6 +139,47 @@ export async function insertCommunityMessage(message, clientMessageId) {
   return rowToMessage(result.rows[0]);
 }
 
+export async function listCommunityActivityTimestamps(userId) {
+  const db = getPool();
+  if (!db) return [];
+  await ensureCommunityDb();
+  const result = await db.query(
+    `SELECT created_at FROM student_community_messages WHERE author_id = $1`,
+    [userId],
+  );
+  return result.rows.map((row) => new Date(row.created_at).toISOString());
+}
+
+export async function getCommunityMessagesByIds(ids) {
+  const db = getPool();
+  if (!db || !ids.length) return [];
+  await ensureCommunityDb();
+  const result = await db.query(
+    `SELECT id, channel_slug, author_id, author_name, author_institution, author_course_year, body, created_at
+     FROM student_community_messages
+     WHERE id::text = ANY($1::text[])`,
+    [ids],
+  );
+  return result.rows.map(rowToMessage);
+}
+
+export async function listCommunityActivityDayKeys(userId) {
+  const db = getPool();
+  if (!db) return [];
+  await ensureCommunityDb();
+  const result = await db.query(
+    `SELECT DISTINCT ((created_at AT TIME ZONE 'UTC')::date) AS day
+     FROM student_community_messages
+     WHERE author_id = $1`,
+    [userId],
+  );
+  return result.rows.map((row) => {
+    const day = row.day;
+    if (day instanceof Date) return day.toISOString().slice(0, 10);
+    return String(day).slice(0, 10);
+  });
+}
+
 function rowToMessage(row) {
   return {
     id: row.id,

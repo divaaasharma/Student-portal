@@ -19,7 +19,10 @@ log = logging.getLogger(__name__)
 
 from modules.student.evidence_voice import transcribe_clip
 from modules.student.lecture_notes import create_notes, delete_note, get_note, list_notes
+from modules.student.evidence_service import profile_snapshot
 from modules.student.student_assistant import handle_message, read_photo_text
+from modules.student.student_context import StudentContext
+from modules.student.voice_grounded import grounding_enabled, handle_grounded_voice_turn
 
 router = APIRouter(prefix="/api/student/assistant", tags=["student-assistant"])
 
@@ -103,9 +106,14 @@ async def student_assistant_voice(
     data = await audio.read()
     whisper_lang = "hi" if language in {"hi", "hinglish"} else "en"
     transcript = transcribe_clip(data, audio.filename or "clip.webm", whisper_lang)
-    result = handle_message(
-        db, user, transcript, None, await _photo_text(photo), active_files=_active_files(active_files),
-    )
+    if grounding_enabled():
+        profile = profile_snapshot(db, user)
+        ctx = StudentContext(name=str(profile.get("full_name") or ""))
+        result = await handle_grounded_voice_turn(db, user, transcript, ctx)
+    else:
+        result = handle_message(
+            db, user, transcript, None, await _photo_text(photo), active_files=_active_files(active_files),
+        )
     result["transcript"] = transcript
     return result
 

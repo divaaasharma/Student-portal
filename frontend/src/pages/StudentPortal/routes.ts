@@ -10,6 +10,8 @@ export const STUDENT_PATHS: Record<StudentSectionId, string> = {
   search: `${STUDENT_BASE}/search`,
   cases: `${STUDENT_BASE}/cases`,
   research: `${STUDENT_BASE}/research`,
+  calendar: `${STUDENT_BASE}/calendar`,
+  savedNotes: `${STUDENT_BASE}/saved-notes`,
   study: `${STUDENT_BASE}/study`,
   anatomy: `${STUDENT_BASE}/anatomy`,
   assistant: `${STUDENT_BASE}/voice-assistant`,

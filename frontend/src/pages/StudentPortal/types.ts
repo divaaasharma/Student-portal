@@ -50,6 +50,8 @@ export type StudentSectionId =
   | "search"
   | "cases"
   | "research"
+  | "calendar"
+  | "savedNotes"
   | "study"
   | "anatomy"
   | "assistant"
@@ -150,7 +152,6 @@ export interface StudentCommunityForwardTargets {
 
 export interface StudentWorkspace extends StudentPublicProfile {
   streak_days: number;
-  chat_messages: number;
   documents: number;
   saved_notes: number;
 }

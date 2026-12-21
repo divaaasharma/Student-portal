@@ -58,6 +58,20 @@ export function readStore() {
   return memory;
 }
 
+/** Reload the JSON account blob from Postgres so pins survive other server instances. */
+export async function reloadStoreIfRemote() {
+  if (!communityDbEnabled()) return readStore();
+  try {
+    const saved = await loadAccountDocument();
+    if (saved && typeof saved === "object") {
+      memory = normalize(saved);
+    }
+  } catch (err) {
+    console.error("student store reload failed", err.message);
+  }
+  return readStore();
+}
+
 export function writeStore(data) {
   memory = normalize(data);
   if (communityDbEnabled()) {

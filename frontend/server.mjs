@@ -20,7 +20,7 @@ import {
   readStore,
   userFromSession,
 } from "./studentStore.mjs";
-import { mountStudentApiRoutes } from "./studentApiRoutes.mjs";
+import { attachVoiceOrchestratorWs, mountStudentApiRoutes } from "./studentApiRoutes.mjs";
 import { attachStudentRealtime } from "./studentRealtime.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -290,11 +290,24 @@ initStore()
     const server = app.listen(port, "0.0.0.0", () => {
       console.log(`Student portal listening on :${port} (local /api/student) → ${upstream}`);
     });
+    server.on("error", (err) => {
+      if (err?.code === "EADDRINUSE") {
+        console.error(
+          `Port ${port} is already in use (another API is probably still running).`,
+        );
+        console.error("From frontend/: npm run dev:stop");
+        console.error(`Or use another port: PORT=8001 npm run api  (and set REACT_APP_API_PROXY=http://127.0.0.1:8001 for Vite)`);
+        process.exit(1);
+      }
+      console.error("server listen failed", err);
+      process.exit(1);
+    });
     attachStudentRealtime(server, {
       sessionCookie: SESSION_COOKIE,
       userFromSession,
       readStore,
     });
+    attachVoiceOrchestratorWs(server);
   })
   .catch((err) => {
     console.error("student account database failed to open", err.message);

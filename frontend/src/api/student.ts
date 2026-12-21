@@ -330,10 +330,19 @@ export async function postStudentChat(
   return response.data;
 }
 
+export const STUDENT_WORKSPACE_CHANGED = "student-workspace-changed";
+
+function notifyWorkspaceChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(STUDENT_WORKSPACE_CHANGED));
+  }
+}
+
 export async function pinStudentChat(messageId: string): Promise<StudentChatMessage> {
   const response = await apiClient.post<StudentChatMessage>(
     `/api/student/chat/${encodeURIComponent(messageId)}/pin`,
   );
+  notifyWorkspaceChanged();
   return response.data;
 }
 
@@ -341,6 +350,24 @@ export async function unpinStudentChat(messageId: string): Promise<StudentChatMe
   const response = await apiClient.delete<StudentChatMessage>(
     `/api/student/chat/${encodeURIComponent(messageId)}/pin`,
   );
+  notifyWorkspaceChanged();
+  return response.data;
+}
+
+/** Bookmark a community room message (stored per user, works with Postgres chat). */
+export async function pinCommunityMessage(messageId: string): Promise<StudentCommunityMessage> {
+  const response = await apiClient.post<StudentCommunityMessage>(
+    `/api/student/community/messages/${encodeURIComponent(messageId)}/pin`,
+  );
+  notifyWorkspaceChanged();
+  return response.data;
+}
+
+export async function unpinCommunityMessage(messageId: string): Promise<StudentCommunityMessage> {
+  const response = await apiClient.delete<StudentCommunityMessage>(
+    `/api/student/community/messages/${encodeURIComponent(messageId)}/pin`,
+  );
+  notifyWorkspaceChanged();
   return response.data;
 }
 
