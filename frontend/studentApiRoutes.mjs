@@ -15,6 +15,18 @@ import {
 } from "./studentStore.mjs";
 
 const SESSION_COOKIE = "sp_session";
+const REPORT_REASONS = new Set([
+  "abusive_language",
+  "bullying_harassment",
+  "hate_discrimination",
+  "sexual_harassment",
+  "threatening_behavior",
+  "spam_scams",
+  "inappropriate_media",
+  "patient_privacy",
+  "uncomfortable",
+  "other",
+]);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const STUDY_TOPICS = [
@@ -72,6 +84,7 @@ function ensurePlatformChannels(store) {
   if (!store.friends) store.friends = {};
   if (!store.friend_requests) store.friend_requests = {};
   if (!store.blocks) store.blocks = {};
+  if (!Array.isArray(store.community_reports)) store.community_reports = [];
 
   const seed = [
     {
@@ -170,7 +183,23 @@ function avaReply(text, tools = ["help"]) {
   };
 }
 
-async function llmReply(message, user) {
+function normalizeAvaLanguage(value) {
+  const language = String(value || "en").trim().toLowerCase();
+  if (language === "hi" || language === "hinglish") return language;
+  return "en";
+}
+
+function avaLanguageHint(language) {
+  if (language === "hi") {
+    return "Reply entirely in Hindi using Devanagari. Keep medical terms accurate; use the English term when that is how it is taught, then explain in Hindi.";
+  }
+  if (language === "hinglish") {
+    return "Reply in natural Hinglish (Hindi mixed with English in Latin script). Keep medical terms accurate. Do not reply in pure English.";
+  }
+  return "Reply in clear English.";
+}
+
+async function llmReply(message, user, language = "en") {
   const key = process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || "";
   const base = (process.env.OPENAI_BASE_URL || process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(
     /\/$/,
@@ -183,6 +212,7 @@ async function llmReply(message, user) {
     "You are AVA, the DKAI Student Portal voice assistant for medical students.",
     "Be concise, encouraging, and clinically educational.",
     "Do not diagnose patients, read ECGs, or interpret scans.",
+    avaLanguageHint(language),
     `Student: ${user.full_name} at ${user.institution} (${user.course_year}).`,
     user.interests?.length ? `Interests: ${user.interests.join(", ")}.` : "",
   ]
@@ -213,15 +243,31 @@ async function llmReply(message, user) {
   return text || null;
 }
 
-function localAssistantReply(message, user) {
+function localAssistantReply(message, user, language = "en") {
   const text = String(message || "").trim();
   const folded = text.toLowerCase();
+  const name = user.full_name.split(" ")[0];
+  const interest = user.interests?.[0] || "your coursework";
   if (!text) {
+    if (language === "hi") return avaReply("नमस्ते। अध्ययन का कोई सवाल पूछें, या इस चैट में लेक्चर PDF अपलोड करें।");
+    if (language === "hinglish") return avaReply("Namaste! Study ka sawaal poochho, ya is chat mein lecture PDF upload karo.");
     return avaReply("Say hello, ask a study question, or upload a lecture PDF in this chat.");
   }
-  if (/^(hi|hello|hey|namaste|good (morning|afternoon|evening))\b/.test(folded)) {
+  if (/^(hi|hello|hey|namaste|good (morning|afternoon|evening))\b/.test(folded) || /नमस्ते/.test(text)) {
+    if (language === "hi") {
+      return avaReply(
+        `नमस्ते ${name}! मैं अध्ययन, lecture notes और clinic timeline में मदद कर सकती हूँ। ${interest} के बारे में पूछें।`,
+        ["help"],
+      );
+    }
+    if (language === "hinglish") {
+      return avaReply(
+        `Hi ${name}! Main study questions, lecture notes aur clinic timeline mein help kar sakti hoon. ${interest} ke baare mein poochho.`,
+        ["help"],
+      );
+    }
     return avaReply(
-      `Hi ${user.full_name.split(" ")[0]}! I can help with study questions, lecture notes, and your clinic timeline. Ask me anything about ${user.interests?.[0] || "your coursework"}.`,
+      `Hi ${name}! I can help with study questions, lecture notes, and your clinic timeline. Ask me anything about ${interest}.`,
       ["help"],
     );
   }
@@ -671,7 +717,59 @@ export function mountStudentApiRoutes(app) {
   app.get("/api/student/community/moderation/me", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json({ reports: [], violations: [], restrictions: [], active_points: 0 });
+    const store = ensurePlatformChannels(readStore());
+    const reports = store.community_reports
+      .filter((report) => report.reporter_id === user.user_id)
+      .map((report) => ({
+        id: report.id,
+        case_id: report.id,
+        channel_slug: report.channel_slug,
+        created_at: report.created_at,
+        status: report.status,
+        resolution: null,
+        reason: report.reason,
+      }));
+    return res.json({ reports, violations: [], restrictions: [], active_points: 0 });
+  });
+
+  app.post("/api/student/community/moderation/reports", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const reason = String(req.body?.reason || "").trim();
+    if (!REPORT_REASONS.has(reason)) {
+      return res.status(400).json({ detail: "Invalid report reason." });
+    }
+    const slug = String(req.body?.channel_slug || "").trim();
+    const messageId = String(req.body?.message_id || "").trim();
+    const store = ensurePlatformChannels(readStore());
+    const channel = store.channels[slug];
+    if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
+    ensureMember(store, channel.slug, user.user_id, "member");
+    const message = (store.channel_messages[channel.slug] || []).find((item) => item.id === messageId);
+    if (!message) return res.status(404).json({ detail: "Message not found." });
+    const authorId = message.author?.id || message.author?.user_id || message.author_user_id;
+    if (authorId && authorId === user.user_id) {
+      return res.status(400).json({ detail: "You cannot report your own message." });
+    }
+    const existing = store.community_reports.find(
+      (report) => report.reporter_id === user.user_id && report.message_id === messageId && report.channel_slug === channel.slug,
+    );
+    if (existing) {
+      return res.status(409).json({ detail: "You already reported this message." });
+    }
+    const report = {
+      id: crypto.randomUUID(),
+      reporter_id: user.user_id,
+      channel_slug: channel.slug,
+      message_id: messageId,
+      reason,
+      description: String(req.body?.description || "").trim().slice(0, 2000),
+      status: "submitted",
+      created_at: new Date().toISOString(),
+    };
+    store.community_reports.push(report);
+    writeStore(store);
+    return res.status(201).json({ report_id: report.id, status: report.status });
   });
 
   app.get("/api/student/community/moderation/preferences", (req, res) => {
@@ -1352,16 +1450,17 @@ export function mountStudentApiRoutes(app) {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const message = String(req.body?.message || "");
-    if (message.length > 1000) {
+    const language = normalizeAvaLanguage(req.body?.language);
+    if (message.length > 1500) {
       return res.status(400).json({ detail: "Enter a message of up to 1000 characters." });
     }
     try {
-      const llm = await llmReply(message, user);
+      const llm = await llmReply(message, user, language);
       if (llm) return res.json(avaReply(llm, ["llm"]));
-      return res.json(localAssistantReply(message, user));
+      return res.json(localAssistantReply(message, user, language));
     } catch (err) {
       console.error("assistant chat failed", err.message);
-      return res.json(localAssistantReply(message, user));
+      return res.json(localAssistantReply(message, user, language));
     }
   });
 
