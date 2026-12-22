@@ -4,6 +4,7 @@ export const STUDENT_BASE = "/student";
 
 export const STUDENT_PATHS: Record<StudentSectionId, string> = {
   dashboard: STUDENT_BASE,
+  documents: `${STUDENT_BASE}/documents`,
   community: `${STUDENT_BASE}/community`,
   messages: `${STUDENT_BASE}/messages`,
   analyser: `${STUDENT_BASE}/analyser`,

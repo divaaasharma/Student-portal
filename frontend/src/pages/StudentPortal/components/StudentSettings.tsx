@@ -237,6 +237,7 @@ const StudentSettings: React.FC = () => {
       const updated = await updateStudentSettings({ privacy: next });
       setSettings(updated);
       setPrivacy(updated.privacy ?? next);
+      await refreshProfile();
     } catch (err) {
       setPrivacy(previous);
       setPrivacyError(apiDetail(err, "Could not update privacy setting."));

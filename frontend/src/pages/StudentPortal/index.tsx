@@ -13,6 +13,7 @@ import StudyAssistant from "./components/StudyAssistant";
 import StudentAva from "./components/StudentAva";
 import StudentCalendar from "./components/StudentCalendar";
 import StudentDashboard from "./components/StudentDashboard";
+import StudentDocuments from "./components/StudentDocuments";
 import StudentSavedNotes from "./components/StudentSavedNotes";
 import StudentNav from "./components/StudentNav";
 import StudentSettings from "./components/StudentSettings";
@@ -31,6 +32,7 @@ const SearchToResearch: React.FC = () => {
 
 const SECTION_TITLES: Record<string, string> = {
   [STUDENT_PATHS.dashboard]: "Dashboard",
+  [STUDENT_PATHS.documents]: "Documents",
   [STUDENT_PATHS.community]: "Community",
   [STUDENT_PATHS.messages]: "Personal Chats",
   [STUDENT_PATHS.analyser]: "AI Document Analyser",
@@ -156,6 +158,7 @@ const StudentPortalFrame: React.FC = () => {
         <main className={voiceAssistant ? "flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden" : "mx-auto w-full min-w-0 max-w-none px-4 py-4"}>
           <Routes>
             <Route index element={<StudentDashboard />} />
+            <Route path="documents" element={<StudentDocuments />} />
             <Route path="community/*" element={<Community />} />
             <Route path="communities/*" element={<Navigate to={STUDENT_PATHS.community} replace />} />
             <Route path="chat" element={<Navigate to={STUDENT_PATHS.community} replace />} />

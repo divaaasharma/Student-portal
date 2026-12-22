@@ -1,15 +1,15 @@
-export const REMINDER_LEAD_MS = 15 * 60 * 1000;
+export const REMINDER_LEAD_MS = 0;
 const NOTIFIED_KEY = "sp-calendar-notified";
 
 export function reminderKey(id: string, occursAt: string): string {
   return `${id}@${occursAt}`;
 }
 
-/** True during the window from (event − lead) until one minute after start. */
+/** True at the scheduled time, with a grace period for throttled background tabs. */
 export function isReminderDue(occursAt: string, now = Date.now()): boolean {
   const time = new Date(occursAt).getTime();
   if (Number.isNaN(time)) return false;
-  return time - now <= REMINDER_LEAD_MS && now - time <= 60_000;
+  return time - now <= REMINDER_LEAD_MS && now - time <= 5 * 60_000;
 }
 
 export function wasReminderNotified(id: string, occursAt: string): boolean {

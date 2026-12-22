@@ -40,7 +40,7 @@ function objectUrl(blob: Blob): string | null {
 
 export function useVoicePlayback(
   fetchSpeech: (text: string) => Promise<Blob>,
-  language: "en" | "hi" | "hinglish" = "en",
+  language: "en" | "hi" | "hinglish" | "el" | "es" | "auto" = "en",
 ) {
   const [state, setState] = useState<VoicePlaybackState>(IDLE);
   const stateRef = useRef(state);
@@ -158,10 +158,10 @@ export function useVoicePlayback(
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(prepareSpokenText(text));
     const lang = languageRef.current;
-    utterance.lang = lang === "hi" ? "hi-IN" : lang === "hinglish" ? "en-IN" : "en-US";
+    utterance.lang = lang === "hi" ? "hi-IN" : lang === "hinglish" ? "en-IN" : lang === "el" ? "el-GR" : lang === "es" ? "es-ES" : "en-US";
     // Calm tutor delivery for browser fallback (less cartoonish than high pitch).
-    utterance.pitch = 1.08;
-    utterance.rate = 0.92;
+    utterance.pitch = 1.28;
+    utterance.rate = 0.9;
     utterance.volume = 1;
     const voices = window.speechSynthesis.getVoices?.() ?? [];
     const prefer =
@@ -169,10 +169,15 @@ export function useVoicePlayback(
         ? /swara|hindi|hi-in/i
         : lang === "hinglish"
           ? /neerja|en-in|india/i
-          : /samantha|karen|moira|fiona|victoria|susan|aria|jenny|zira|female|woman/i;
+          : lang === "el"
+            ? /greek|el-gr|athina/i
+            : lang === "es"
+              ? /spanish|es-es|es-mx|es-us|helena|paulina|monica/i
+          : /google uk english female|google us english|microsoft aria|microsoft zira|samantha|karen|moira|fiona|victoria|susan|aria|jenny|zira|female|woman/i;
     const female =
       voices.find((voice) => prefer.test(`${voice.name} ${voice.lang} ${voice.voiceURI}`)) ??
-      voices.find((voice) => /female|samantha|karen|moira|neerja|swara|aria|jenny/i.test(`${voice.name} ${voice.voiceURI}`)) ??
+      voices.find((voice) => /google uk english female|google us english|microsoft aria|microsoft zira|female|samantha|karen|moira|neerja|swara|aria|jenny/i.test(`${voice.name} ${voice.voiceURI}`)) ??
+      voices.find((voice) => new RegExp(`^${utterance.lang.split("-")[0]}(-|$)`, "i").test(voice.lang)) ??
       voices.find((voice) => /^en(-|$)/i.test(voice.lang) && !/male|david|mark|alex|fred|daniel|ravi|thomas/i.test(`${voice.name} ${voice.voiceURI}`));
     if (female) utterance.voice = female;
     utterance.onend = () => {

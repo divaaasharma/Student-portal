@@ -7,6 +7,11 @@ export function buildVoiceContext(store, user, utterance, { language = "en", act
   const cases = Object.values(store.cases || {}).filter((c) => c.user_id === user.user_id);
   const pins = (store.message_pins?.[user.user_id] || []).length;
   const interests = user.interests || [];
+  const learning = store.voice_learning?.[user.user_id] || {};
+  const weakTopics = Object.entries(learning.topics || {})
+    .sort((a, b) => (a[1]?.mastery || 0) - (b[1]?.mastery || 0))
+    .map(([topic]) => topic)
+    .slice(0, 3);
 
   const briefList = Object.values(store.research_briefs || {})
     .filter((b) => b && (b.user_id === user.user_id || b.author_id === user.user_id))
@@ -27,7 +32,7 @@ export function buildVoiceContext(store, user, utterance, { language = "en", act
     recent_cases: cases.slice(-3).map((c) => ({ id: c.id, title: c.title || c.topic })),
     saved_notes_count: pins,
     recent_research: briefList.map((b) => b.question || b.title).filter(Boolean).slice(-5),
-    weak_topics: interests.slice(0, 3),
+    weak_topics: weakTopics,
     days_to_exam: null,
     verbosity: "brief",
   };

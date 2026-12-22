@@ -250,7 +250,7 @@ export default function DirectConversation({
             </span>
           </span>
         </button>
-        <button type="button" onClick={() => void startVideo()} disabled={callBusy} aria-label="Start video call"
+        <button type="button" onClick={() => void startVideo()} disabled={callBusy || thread.classmate.can_message === false} aria-label="Start video call"
           title="Start video call" className={`${iconButton} text-[var(--sp-action)]`}>
           <Video size={18} />
           <span className="ml-1 hidden text-xs font-semibold lg:inline">
@@ -376,9 +376,15 @@ export default function DirectConversation({
       {(actionError || notice || (loaded && loadError)) && <p role={actionError ? "alert" : "status"} className="px-3 py-1 text-xs text-[var(--sp-ink-soft)]">
         {actionError || notice || loadError}
       </p>}
-      <DirectComposer threadId={threadId} reply={reply} cancelReply={() => setReply(null)} onTyping={(text) => onTyping(threadId, text)}
-        stopTyping={stopTyping} isCurrent={isCurrent} bodyRef={input}
-        onSent={() => { pinnedToBottom.current = true; setNotice(null); setActionError(null); refresh(); }} />
+      {thread.classmate.can_message === false ? (
+        <p role="status" className="shrink-0 border-t border-[var(--sp-line)] bg-[var(--sp-bg)] px-4 py-3 text-center text-sm font-medium text-[var(--sp-ink-soft)]">
+          Messaging is unavailable because one of you has blocked the other or disabled direct messages.
+        </p>
+      ) : (
+        <DirectComposer threadId={threadId} reply={reply} cancelReply={() => setReply(null)} onTyping={(text) => onTyping(threadId, text)}
+          stopTyping={stopTyping} isCurrent={isCurrent} bodyRef={input}
+          onSent={() => { pinnedToBottom.current = true; setNotice(null); setActionError(null); refresh(); }} />
+      )}
       {forward && <ForwardDialog threadId={threadId} message={forward} accountId={accountId} close={() => setForward(null)}
         sent={() => { setForward(null); setNotice("Message forwarded."); refresh(); }} />}
       {imageIndex >= 0 && <ImageLightbox threadId={threadId} items={images} index={imageIndex} close={() => setImageKey(null)}

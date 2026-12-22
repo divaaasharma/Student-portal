@@ -5,8 +5,8 @@
  *   AVA_SYSTEM_PROMPT       — full system prompt override
  *   AVA_TONE_PROMPT         — extra tone instructions appended to the default prompt
  *   AVA_VOICE_NAME          — display name (default "Ava")
- *   ELEVENLABS_API_KEY      — preferred natural TTS (Rachel / Sarah / Jessica / Bella, or clone)
- *   ELEVENLABS_VOICE_NAME   — rachel | sarah | jessica | bella (default rachel)
+ *   ELEVENLABS_API_KEY      — preferred natural TTS (Sarah / Jessica / Bella, or clone)
+ *   ELEVENLABS_VOICE_NAME   — sarah | jessica | bella (default jessica)
  *   ELEVENLABS_VOICE_ID     — raw ElevenLabs voice id (overrides the name preset)
  *   ELEVENLABS_MODEL_ID     — default eleven_turbo_v2_5
  *   ELEVENLABS_STABILITY    — 0–1 (default 0.52 — calm, steady tutor)
@@ -26,7 +26,6 @@ export const AVA_VOICE_NAME = (process.env.AVA_VOICE_NAME || "Ava").trim() || "A
  * Override any of these with ELEVENLABS_VOICE_ID for a cloned/custom voice.
  */
 export const ELEVENLABS_VOICE_PRESETS = {
-  rachel: { id: "21m00Tcm4TlvDq8ikWAM", label: "Rachel" },
   sarah: { id: "EXAVITQu4vr4xnSDxMaL", label: "Sarah" },
   jessica: { id: "cgSgspJ2msm6clMCkdW9", label: "Jessica" },
   // Soft American (Laura) — avoid accents that read as Latin/Romance
@@ -50,13 +49,13 @@ function clampSpeed(value, fallback) {
 
 /** Calm tutor defaults: steady delivery, light style, slightly slower pace. */
 export const ELEVENLABS_VOICE_SETTINGS = {
-  stability: clamp01(process.env.ELEVENLABS_STABILITY, 0.52),
+  stability: clamp01(process.env.ELEVENLABS_STABILITY, 0.48),
   similarity_boost: clamp01(process.env.ELEVENLABS_SIMILARITY ?? process.env.ELEVENLABS_SIMILARITY_BOOST, 0.75),
-  style: clamp01(process.env.ELEVENLABS_STYLE, 0.18),
+  style: clamp01(process.env.ELEVENLABS_STYLE, 0.24),
   use_speaker_boost: !/^(0|false|no|off)$/i.test(
     String(process.env.ELEVENLABS_SPEAKER_BOOST ?? "true").trim(),
   ),
-  speed: clampSpeed(process.env.ELEVENLABS_SPEED, 0.92),
+  speed: clampSpeed(process.env.ELEVENLABS_SPEED, 0.93),
 };
 
 export function elevenLabsConfigured() {
@@ -70,8 +69,8 @@ export function resolveElevenLabsVoice() {
   if (rawId) {
     return { id: rawId, label: "custom", name: "custom" };
   }
-  const name = (process.env.ELEVENLABS_VOICE_NAME || "rachel").trim().toLowerCase();
-  const preset = ELEVENLABS_VOICE_PRESETS[name] || ELEVENLABS_VOICE_PRESETS.rachel;
+  const name = (process.env.ELEVENLABS_VOICE_NAME || "jessica").trim().toLowerCase();
+  const preset = ELEVENLABS_VOICE_PRESETS[name] || ELEVENLABS_VOICE_PRESETS.jessica;
   return { id: preset.id, label: preset.label, name };
 }
 

@@ -26,7 +26,7 @@ export function createVoiceAgents(deps) {
     },
 
     async revision(utterance, ctx) {
-      const topic = ctx.topic || utterance;
+      const topic = ctx.weak_topics?.[0] || ctx.topic || utterance;
       return (
         (await llmReply(
           `Give 3 bullet revision facts a medical student should remember about: ${topic}. Very concise.`,
@@ -52,13 +52,15 @@ export function createVoiceAgents(deps) {
     async research(utterance, ctx) {
       if (typeof buildResearchBrief === "function") {
         try {
-          const brief = await buildResearchBrief(utterance, { maxPapers: 3 });
-          const findings = (brief.findings || [])
-            .slice(0, 3)
-            .map((f) => f.text)
-            .filter(Boolean);
-          if (findings.length) {
-            return `${brief.note || "Research brief."}\n\n${findings.join("\n")}`;
+          const query = /daily briefing|drug updates?|morning briefing/i.test(utterance)
+            ? "latest medical research and drug safety updates"
+            : utterance;
+          const result = await buildResearchBrief(query, "synthesis");
+          const brief = result?.brief;
+          if (brief?.body) {
+            const sources = (brief.sources || []).slice(0, 3)
+              .map((source, index) => `[${index + 1}] ${source.title}: ${source.url}`);
+            return `${String(brief.body).slice(0, 1200)}${sources.length ? `\n\nSources:\n${sources.join("\n")}` : ""}`;
           }
         } catch (err) {
           console.error("research agent failed", err.message);

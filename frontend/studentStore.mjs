@@ -159,6 +159,20 @@ export function authenticateStudent(email, password) {
   return user;
 }
 
+/** Record one login for the student's local calendar day. */
+export function recordStudentLogin(user, timezoneOffsetMinutes = 0) {
+  if (!user) return;
+  const offset = Number.isFinite(Number(timezoneOffsetMinutes)) ? Number(timezoneOffsetMinutes) : 0;
+  const local = new Date(Date.now() - offset * 60_000);
+  const day = local.toISOString().slice(0, 10);
+  const days = Array.isArray(user.login_days) ? user.login_days : [];
+  if (days.includes(day) && user.timezone_offset_minutes === offset) return;
+  user.login_days = [...new Set([...days, day])].sort().slice(-400);
+  user.timezone_offset_minutes = offset;
+  user.last_login_at = new Date().toISOString();
+  writeStore(readStore());
+}
+
 export function createSession(userId) {
   const store = readStore();
   const token = crypto.randomBytes(32).toString("hex");
@@ -185,13 +199,21 @@ export function userFromSession(token) {
   return Object.values(store.users).find((u) => u.user_id === session.user_id) || null;
 }
 
-export function publicProfile(user) {
+export function publicProfile(user, { includePrivate = false } = {}) {
+  const privacy = {
+    show_institution: true,
+    show_course_year: true,
+    show_interests: true,
+    allow_direct_messages: true,
+    ...(user.privacy || {}),
+  };
   return {
     id: user.user_id,
     full_name: user.full_name,
-    institution: user.institution,
-    course_year: user.course_year,
-    interests: user.interests || [],
+    institution: includePrivate || privacy.show_institution ? user.institution : "",
+    course_year: includePrivate || privacy.show_course_year ? user.course_year : "",
+    interests: includePrivate || privacy.show_interests ? user.interests || [] : [],
+    ...(includePrivate ? { privacy } : {}),
     is_faculty: false,
   };
 }

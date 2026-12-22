@@ -44,7 +44,7 @@ const PersonalChats: React.FC = () => {
   const activeRef = useRef<string | null>(null);
   const deepLinkHandled = useRef<string | null>(null);
   const chat = useDirectChat(profile?.id, activeId);
-  const { threads, remember, forget, stopTyping, resetConversation } = chat;
+  const { threads, remember, forget, stopTyping, resetConversation, refresh: refreshChats } = chat;
   const select = useCallback((id: string | null) => {
     if (id === activeRef.current) return;
     opening.current += 1;
@@ -74,6 +74,7 @@ const PersonalChats: React.FC = () => {
 
   const loadSocial = useCallback(() => {
     if (document.hidden) return;
+    refreshChats();
     fetchFriends().then(setFriends).catch(() => {});
     fetchFriendRequests()
       .then((data) => {
@@ -81,7 +82,7 @@ const PersonalChats: React.FC = () => {
         setOutgoingReqs(data.outgoing);
       })
       .catch(() => {});
-  }, []);
+  }, [refreshChats]);
 
   useEffect(() => {
     loadSocial();

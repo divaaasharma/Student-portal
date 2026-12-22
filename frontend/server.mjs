@@ -17,32 +17,38 @@ import {
   flushStore,
   initStore,
   loginPayload,
+  recordStudentLogin,
   readStore,
   userFromSession,
 } from "./studentStore.mjs";
 import { attachVoiceOrchestratorWs, mountStudentApiRoutes } from "./studentApiRoutes.mjs";
 import { attachStudentRealtime } from "./studentRealtime.mjs";
+import { AVA_TTS_VOICE, resolveElevenLabsVoice } from "./avaPersona.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/** Load frontend/.env into process.env when keys are not already set (local `npm run api`). */
+/** Load local env files when keys are not already set (local `npm run api`). */
 function loadLocalEnv() {
-  const envPath = path.join(__dirname, ".env");
-  if (!existsSync(envPath)) return;
-  for (const raw of readFileSync(envPath, "utf8").split("\n")) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    let value = line.slice(eq + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
+  // The repository keeps shared API credentials at its root, while allowing
+  // frontend/.env to override them for this standalone service.
+  const envPaths = [path.join(__dirname, ".env"), path.join(__dirname, "..", ".env")];
+  for (const envPath of envPaths) {
+    if (!existsSync(envPath)) continue;
+    for (const raw of readFileSync(envPath, "utf8").split("\n")) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#")) continue;
+      const eq = line.indexOf("=");
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      let value = line.slice(eq + 1).trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      if (key && process.env[key] === undefined) process.env[key] = value;
     }
-    if (key && process.env[key] === undefined) process.env[key] = value;
   }
 }
 loadLocalEnv();
@@ -68,7 +74,7 @@ app.get("/api/student-portal/health", (_req, res) => {
       elevenlabs: eleven,
       openai,
       preferred: eleven ? "elevenlabs" : openai ? "openai" : "browser",
-      voice_name: (process.env.ELEVENLABS_VOICE_NAME || "rachel").trim().toLowerCase(),
+      voice_name: eleven ? resolveElevenLabsVoice().name : AVA_TTS_VOICE,
     },
     stt: {
       whisper: openai,
@@ -165,6 +171,7 @@ app.post("/auth/login", express.json({ limit: "1mb" }), async (req, res) => {
   const password = String(req.body?.password || "");
   const local = authenticateStudent(email, password);
   if (local) {
+    recordStudentLogin(local, req.body?.timezone_offset_minutes);
     const token = createSession(local.user_id);
     try {
       await flushStore();

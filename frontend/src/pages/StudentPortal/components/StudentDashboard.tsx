@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bone, FileSearch, GraduationCap, MessagesSquare, Search, Stethoscope, UserRound } from "lucide-react";
-import { fetchAnalyserDocuments, fetchStudentWorkspace, STUDENT_WORKSPACE_CHANGED } from "../../../api/student";
-import { STUDENT_WORKSPACE_TITLE, type StudentAnalyserDocument, type StudentWorkspace } from "../types";
+import { fetchAllStudentDocuments, fetchStudentWorkspace, STUDENT_WORKSPACE_CHANGED } from "../../../api/student";
+import { STUDENT_WORKSPACE_TITLE, type StudentLibraryDocument, type StudentWorkspace } from "../types";
 import { STUDENT_PATHS } from "../routes";
 import { useStudentSession } from "../session";
 import { formatBytes, initials } from "../ui/format";
@@ -67,7 +67,7 @@ const STATS: Array<{ key: keyof Pick<StudentWorkspace, "streak_days" | "document
 
 const StudentDashboard: React.FC = () => {
   const { profile, loading } = useStudentSession();
-  const [documents, setDocuments] = useState<StudentAnalyserDocument[]>([]);
+  const [documents, setDocuments] = useState<StudentLibraryDocument[]>([]);
   const [workspace, setWorkspace] = useState<StudentWorkspace | null>(null);
 
   useEffect(() => {
@@ -81,9 +81,15 @@ const StudentDashboard: React.FC = () => {
           if (!cancelled) setWorkspace(null);
         });
     };
-    fetchAnalyserDocuments()
+    fetchAllStudentDocuments()
       .then((rows) => {
-        if (!cancelled) setDocuments(rows.slice(0, 3));
+        if (!cancelled) {
+          setDocuments(
+            [...rows]
+              .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+              .slice(0, 5),
+          );
+        }
       })
       .catch(() => {
         if (!cancelled) setDocuments([]);
@@ -110,6 +116,12 @@ const StudentDashboard: React.FC = () => {
     return <p className="text-sm text-[var(--sp-ink-soft)]">We could not load your student profile.</p>;
   }
 
+  const visibleDetails = [
+    profile.privacy?.show_course_year !== false ? profile.course_year : "",
+    profile.privacy?.show_institution !== false ? profile.institution : "",
+  ].filter(Boolean);
+  const showInterests = profile.privacy?.show_interests !== false;
+
   return (
     <div className="space-y-5">
       <section className="overflow-hidden rounded-2xl bg-[linear-gradient(135deg,#0B1E3F,#1D63ED)] p-5 text-white shadow-[0_12px_30px_rgba(11,30,63,0.18)] sm:p-6">
@@ -121,25 +133,31 @@ const StudentDashboard: React.FC = () => {
             <div>
               <p className="text-xs font-semibold leading-5 text-blue-100">{STUDENT_WORKSPACE_TITLE}</p>
               <h2 className="mt-1 text-2xl font-semibold">{profile.full_name}</h2>
-              <p className="mt-1 inline-flex rounded-full bg-white/15 px-3 py-1 text-sm">
-                {profile.course_year} · {profile.institution}
-              </p>
+              {visibleDetails.length > 0 && (
+                <p className="mt-1 inline-flex rounded-full bg-white/15 px-3 py-1 text-sm">
+                  {visibleDetails.join(" · ")}
+                </p>
+              )}
             </div>
           </div>
-          <Link
-            to={STUDENT_PATHS.settings}
-            className="rounded-full bg-white px-3 py-1.5 text-sm font-semibold text-[#0B1E3F]"
-          >
-            + View interests
-          </Link>
+          {showInterests && (
+            <Link
+              to={STUDENT_PATHS.settings}
+              className="rounded-full bg-white px-3 py-1.5 text-sm font-semibold text-[#0B1E3F]"
+            >
+              + View interests
+            </Link>
+          )}
         </div>
-        <ul className="mt-5 flex flex-wrap gap-2">
-          {profile.interests.map((interest) => (
-            <li key={interest} className="rounded-full bg-white/15 px-3 py-1 text-sm font-medium">
-              {interest}
-            </li>
-          ))}
-        </ul>
+        {showInterests && profile.interests.length > 0 && (
+          <ul className="mt-5 flex flex-wrap gap-2">
+            {profile.interests.map((interest) => (
+              <li key={interest} className="rounded-full bg-white/15 px-3 py-1 text-sm font-medium">
+                {interest}
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -189,10 +207,11 @@ const StudentDashboard: React.FC = () => {
             );
           }
           return (
-            <div key={stat.key} className={`${card} px-4 py-3`}>
+            <Link key={stat.key} to={STUDENT_PATHS.documents} className={`${card} px-4 py-3 transition hover:border-[var(--sp-action)]`}>
               <p className="text-2xl font-semibold text-[var(--sp-ink)]">{value}</p>
               {label}
-            </div>
+              <p className="mt-2 text-[11px] font-semibold text-[var(--sp-action)]">View documents</p>
+            </Link>
           );
         })}
       </section>
@@ -221,10 +240,12 @@ const StudentDashboard: React.FC = () => {
           <ul className="mt-3 divide-y divide-[var(--sp-line)]">
             {documents.map((document) => (
               <li key={document.id}>
-                <Link to={STUDENT_PATHS.analyser} className="flex items-center justify-between gap-3 py-3">
+                <Link to={STUDENT_PATHS.documents} className="flex items-center justify-between gap-3 py-3">
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-semibold text-[var(--sp-ink)]">{document.filename}</span>
-                    <span className="text-xs uppercase text-[var(--sp-ink-soft)]">{document.kind}</span>
+                    <span className="text-xs text-[var(--sp-ink-soft)]">
+                      <span className="uppercase">{document.kind}</span> · {document.source}
+                    </span>
                   </span>
                   <span className="shrink-0 text-xs text-[var(--sp-ink-soft)]">{formatBytes(document.byte_size)}</span>
                 </Link>

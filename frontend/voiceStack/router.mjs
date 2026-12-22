@@ -8,6 +8,8 @@ Rules:
 - Revise / flashcards -> revision
 - Drug / dose / interaction -> drug (risk medium+)
 - Paper / evidence / what's new -> research
+- Daily briefing / drug updates -> research and drug
+- Due cards / spaced repetition / review weak topics -> revision
 - Clinical case -> case
 - Plan / schedule / streak / calendar -> planner
 - Resolve "that", "my notes", "continue" using brief; never invent history
@@ -19,6 +21,8 @@ const FALLBACK_PLAN = (utterance) => {
   const agents = ["tutor"];
   let intent = "answer";
   if (/\b(quiz|test me|mcq)\b/.test(u)) agents[0] = "quiz";
+  else if (/\b(daily briefing|drug updates?|morning briefing)\b/.test(u)) agents.splice(0, 1, "research", "drug");
+  else if (/\b(due cards?|spaced repetition|review weak)\b/.test(u)) agents[0] = "revision";
   else if (/\b(revis|flashcard)\b/.test(u)) agents[0] = "revision";
   else if (/\b(drug|dose|interaction|fda)\b/.test(u)) agents[0] = "drug";
   else if (/\b(research|paper|pubmed|evidence|what'?s new)\b/.test(u)) agents[0] = "research";

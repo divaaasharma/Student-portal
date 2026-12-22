@@ -35,7 +35,10 @@ export type StudentRegisterResponse = {
 };
 
 export async function login(credentials: LoginCredentials): Promise<LoginResponse> {
-  const { data } = await apiClient.post<LoginResponse>("/auth/login", credentials);
+  const { data } = await apiClient.post<LoginResponse>("/auth/login", {
+    ...credentials,
+    timezone_offset_minutes: new Date().getTimezoneOffset(),
+  });
   return data;
 }
 
