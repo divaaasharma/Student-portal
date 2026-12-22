@@ -11,6 +11,7 @@ import {
   flushStore,
   publicProfile,
   readStore,
+  recordStudentLogin,
   reloadStoreIfRemote,
   writeStore,
   userFromSession,
@@ -141,15 +142,11 @@ function readMultipartFields(req) {
 async function readMessageDraft(req) {
   const type = String(req.headers["content-type"] || "");
   if (type.includes("multipart/form-data")) {
-    const fields = await readMultipartFields(req);
-    // File bytes are not fully parsed by the lightweight multipart reader yet;
-    // count filename parts so attachment-only posts are accepted.
-    const header = String(req.headers["content-type"] || "");
-    const fileCount = (header.match(/filename=/gi) || []).length;
+    const upload = await readMultipartUpload(req);
     return {
-      body: String(fields.body || fields.text || "").trim(),
-      clientMessageId: String(fields.client_message_id || "").trim(),
-      files: Array.from({ length: fileCount }, () => ({ name: "upload" })),
+      body: String(upload.fields?.body || upload.fields?.text || "").trim(),
+      clientMessageId: String(upload.fields?.client_message_id || "").trim(),
+      files: upload.file?.data?.length ? [upload.file] : [],
     };
   }
   const files = Array.isArray(req.files) ? req.files : req.file ? [req.file] : [];
@@ -158,6 +155,38 @@ async function readMessageDraft(req) {
     clientMessageId: String(req.body?.client_message_id || "").trim(),
     files,
   };
+}
+
+function libraryKind(filename, contentType) {
+  const lower = String(filename || "").toLowerCase();
+  const type = String(contentType || "").toLowerCase();
+  if (type.includes("pdf") || lower.endsWith(".pdf")) return "pdf";
+  if (type.startsWith("image/")) return "image";
+  if (type.startsWith("video/")) return "video";
+  if (type.startsWith("audio/")) return "audio";
+  if (type.startsWith("text/") || lower.endsWith(".txt") || lower.endsWith(".md")) return "note";
+  return "document";
+}
+
+function saveLibraryUpload(store, user, file, source, context = "") {
+  if (!file?.data?.length) return null;
+  if (!store.file_library) store.file_library = {};
+  const filename = String(file.filename || "upload").slice(0, 200);
+  const stored = storeAnalyserFile(file.data, user.user_id, filename);
+  const item = {
+    id: crypto.randomUUID(), user_id: user.user_id, filename,
+    kind: libraryKind(filename, file.contentType),
+    content_type: file.contentType || "application/octet-stream",
+    byte_size: file.data.length, created_at: new Date().toISOString(),
+    source, context, storage_backend: stored.storageBackend,
+    storage_key: stored.storageKey, content_base64: stored.contentBase64,
+  };
+  store.file_library[item.id] = item;
+  return item;
+}
+
+function attachmentPayload(item) {
+  return item ? { id: item.id, kind: item.kind, filename: item.filename, content_type: item.content_type, byte_size: item.byte_size } : null;
 }
 
 function requireLocalStudent(req, res) {
@@ -200,6 +229,7 @@ function ensurePlatformChannels(store) {
   if (!store.research_briefs) store.research_briefs = {};
   if (!store.study_decks) store.study_decks = {};
   if (!store.lecture_notes) store.lecture_notes = {};
+  if (!store.file_library) store.file_library = {};
   if (!store.friends) store.friends = {};
   if (!store.friend_requests) store.friend_requests = {};
   if (!store.blocks) store.blocks = {};
@@ -279,7 +309,7 @@ function communityDirectory(store, user) {
 
 function settingsPayload(user) {
   return {
-    ...publicProfile(user),
+    ...publicProfile(user, { includePrivate: true }),
     email: user.email,
     phone_e164: user.phone_e164 || null,
     has_avatar: Boolean(user.has_avatar),
@@ -293,11 +323,31 @@ function settingsPayload(user) {
   };
 }
 
-function avaReply(text, tools = ["help"]) {
+function hasBlocked(store, blockerId, targetId) {
+  return (store.blocks?.[blockerId] || []).some((entry) => entry.user_id === targetId);
+}
+
+function directMessagesBlocked(store, firstId, secondId) {
+  return hasBlocked(store, firstId, secondId) || hasBlocked(store, secondId, firstId);
+}
+
+function profileForViewer(store, viewer, other) {
+  const profile = publicProfile(other);
+  const blockedByViewer = hasBlocked(store, viewer.user_id, other.user_id);
+  const targetAllowsMessages = other.privacy?.allow_direct_messages !== false;
+  return {
+    ...profile,
+    is_blocked: blockedByViewer,
+    can_message: !directMessagesBlocked(store, viewer.user_id, other.user_id) && targetAllowsMessages,
+  };
+}
+
+function avaReply(text, tools = ["help"], metadata = {}) {
   return {
     text,
     tools_used: tools,
     pending_confirmation: null,
+    ...metadata,
   };
 }
 
@@ -388,6 +438,12 @@ async function llmReply(message, user, language = "en", activeFiles = []) {
       ? "Reply in clear Hindi (Devanagari). Keep medical terms accurate."
       : lang === "hinglish"
         ? "Reply in natural Hinglish (Hindi + English mix), warm and clear for medical students."
+        : lang === "el"
+          ? "Reply in natural modern Greek. Preserve accurate Greek and international medical terminology."
+          : lang === "es"
+            ? "Reply in natural Spanish. Match the student's regional vocabulary while keeping medical terminology accurate."
+          : lang === "auto"
+            ? "Detect the student's language and reply in that same language, matching their vocabulary naturally while keeping medical terminology accurate."
         : "Reply in clear English.";
   const docContext = lectureContextFor(user, activeFiles);
   const system = docContext
@@ -553,6 +609,8 @@ async function generateStudyContent({ kind, material, exam }) {
 function elevenLabsLanguageCode(language) {
   const lang = String(language || "en").toLowerCase();
   if (lang === "hi" || lang.startsWith("hi-") || lang === "hinglish") return "hi";
+  if (lang === "el" || lang.startsWith("el-")) return "el";
+  if (lang === "es" || lang.startsWith("es-")) return "es";
   return (process.env.ELEVENLABS_LANGUAGE_CODE || "en").trim() || "en";
 }
 
@@ -712,10 +770,11 @@ function localDayKey(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function streakFromDayKeys(dayKeys) {
+function streakFromDayKeys(dayKeys, timezoneOffsetMinutes = 0) {
   const days = new Set(dayKeys.filter(Boolean));
   if (!days.size) return 0;
-  const now = new Date();
+  const offset = Number.isFinite(Number(timezoneOffsetMinutes)) ? Number(timezoneOffsetMinutes) : 0;
+  const now = new Date(Date.now() - offset * 60_000);
   const todayKey = localDayKey(now.toISOString());
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
@@ -763,6 +822,30 @@ function workspaceActivityDayKeys(store, userId) {
     }
   }
   return keys;
+}
+
+function allStudentDocuments(store, userId) {
+  const rows = [];
+  for (const doc of Object.values(store.documents || {})) {
+    if (doc.user_id !== userId) continue;
+    rows.push({ ...serializeDocument(doc), library_id: `analyser:${doc.id}`, source: doc.source_url ? "Website import" : "Document analyser", context: doc.source_url || "", downloadable: true });
+  }
+  for (const doc of Object.values(store.file_library || {})) {
+    if (doc.user_id !== userId) continue;
+    rows.push({ id: doc.id, library_id: `library:${doc.id}`, filename: doc.filename, kind: doc.kind, content_type: doc.content_type, byte_size: doc.byte_size || 0, page_count: null, created_at: doc.created_at, source: doc.source || "Upload", context: doc.context || "", downloadable: true });
+  }
+  for (const note of Object.values(store.lecture_notes || {})) {
+    if (note.user_id !== userId || note.library_document_id) continue;
+    rows.push({ id: note.id, library_id: `lecture:${note.id}`, filename: note.filename || `${note.title || "Lecture notes"}.txt`, kind: String(note.filename || "").toLowerCase().endsWith(".pdf") ? "pdf" : "note", content_type: "text/plain", byte_size: Buffer.byteLength(note.excerpt || ""), page_count: note.page_count || null, created_at: note.created_at, source: "AI Voice Assistant", context: "Lecture upload", downloadable: false });
+  }
+  for (const item of Object.values(store.cases || {})) {
+    if (item.user_id !== userId) continue;
+    for (const doc of item.documents || []) rows.push({ id: doc.id, library_id: `case:${item.id}:${doc.id}`, filename: doc.filename, kind: doc.kind, content_type: doc.content_type, byte_size: doc.byte_size || 0, page_count: null, created_at: doc.updated_at || item.updated_at, source: "Clinical case", context: item.title || "", downloadable: false });
+  }
+  for (const doc of Object.values(store.generated_documents || {})) {
+    if (doc.user_id === userId) rows.push({ ...doc, library_id: `generated:${doc.id}`, source: doc.source || "Generated PDF", downloadable: Boolean(doc.storage_key || doc.content_base64) });
+  }
+  return rows.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
 }
 
 async function persistStoreChanges(store, dirty, context) {
@@ -931,6 +1014,7 @@ async function orchestratedVoiceTurn(utterance, user, language, activeFiles, sto
       groundedAnswer,
       readStore,
       ensurePlatformChannels,
+      writeStore,
       streakDays,
     },
   });
@@ -956,31 +1040,59 @@ export function mountStudentApiRoutes(app) {
   app.get("/api/student/me", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json(publicProfile(user));
+    return res.json(publicProfile(user, { includePrivate: true }));
   });
 
   app.get("/api/student/workspace", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const store = await storeForRequest();
-    const docs = Object.values(store.documents || {}).filter((d) => d.user_id === user.user_id);
-    const activityKeys = workspaceActivityDayKeys(store, user.user_id);
+    const storedUser = store.users?.[user.email] || user;
+    recordStudentLogin(storedUser, req.get("x-timezone-offset"));
+    const docs = allStudentDocuments(store, storedUser.user_id);
+    const activityKeys = workspaceActivityDayKeys(store, storedUser.user_id);
+    for (const day of storedUser.login_days || []) activityKeys.push(day);
     if (communityDbEnabled()) {
       try {
-        const stamps = await listCommunityActivityTimestamps(user.user_id);
+        const stamps = await listCommunityActivityTimestamps(storedUser.user_id);
         for (const iso of stamps) activityKeys.push(localDayKey(iso));
       } catch (err) {
         console.error("workspace streak: community activity lookup failed", err.message);
       }
     }
-    const { dirty } = await resolvePinnedMessages(store, user.user_id);
+    const { dirty } = await resolvePinnedMessages(store, storedUser.user_id);
     await persistStoreChanges(store, dirty, "workspace");
     return res.json({
-      ...publicProfile(user),
-      streak_days: streakFromDayKeys(activityKeys),
+      ...publicProfile(storedUser, { includePrivate: true }),
+      streak_days: streakFromDayKeys(activityKeys, storedUser.timezone_offset_minutes),
+      login_days: storedUser.login_days || [],
       documents: docs.length,
-      saved_notes: pinnedIdSet(store, user.user_id).size,
+      saved_notes: pinnedIdSet(store, storedUser.user_id).size,
     });
+  });
+
+  app.get("/api/student/documents", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = await storeForRequest();
+    return res.json({ documents: allStudentDocuments(store, user.user_id) });
+  });
+
+  app.get("/api/student/documents/:libraryId/file", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = ensurePlatformChannels(readStore());
+    const [source, id] = String(req.params.libraryId).split(":", 2);
+    const doc = source === "analyser" ? store.documents?.[id] : source === "library" ? store.file_library?.[id] : source === "generated" ? store.generated_documents?.[id] : null;
+    if (!doc || doc.user_id !== user.user_id) return res.status(404).json({ detail: "Document not found" });
+    try {
+      const data = readAnalyserStored(doc);
+      res.setHeader("Content-Type", doc.content_type || "application/octet-stream");
+      res.setHeader("Content-Disposition", `inline; filename="${encodeURIComponent(doc.filename || "document")}"`);
+      return res.send(data);
+    } catch {
+      return res.status(404).json({ detail: "Document file is unavailable" });
+    }
   });
 
   app.get("/api/student/settings", (req, res) => {
@@ -1048,7 +1160,7 @@ export function mountStudentApiRoutes(app) {
     const students = Object.values(store.users)
       .filter((u) => u.user_id !== user.user_id)
       .filter((u) => !q || u.full_name.toLowerCase().includes(q) || u.email.includes(q))
-      .map((u) => publicProfile(u));
+      .map((u) => profileForViewer(store, user, u));
     return res.json({ students });
   });
 
@@ -1058,7 +1170,7 @@ export function mountStudentApiRoutes(app) {
     const store = readStore();
     const other = Object.values(store.users).find((u) => u.user_id === req.params.studentId);
     if (!other) return res.status(404).json({ detail: "Student not found" });
-    return res.json(publicProfile(other));
+    return res.json(profileForViewer(store, user, other));
   });
 
   app.get("/api/student/friends", (req, res) => {
@@ -1069,7 +1181,7 @@ export function mountStudentApiRoutes(app) {
     const friends = ids
       .map((id) => Object.values(store.users).find((u) => u.user_id === id))
       .filter(Boolean)
-      .map((u) => publicProfile(u));
+      .map((u) => profileForViewer(store, user, u));
     return res.json({ friends });
   });
 
@@ -1363,6 +1475,8 @@ export function mountStudentApiRoutes(app) {
       reply_to: null,
       forwarded: false,
     };
+    const uploaded = draft.files.map((file) => saveLibraryUpload(store, user, file, "Community chat", channel.name)).filter(Boolean);
+    message.attachments = uploaded.map(attachmentPayload);
     if (communityDbEnabled()) {
       try {
         await ensureCommunityDb();
@@ -1428,12 +1542,12 @@ export function mountStudentApiRoutes(app) {
   });
 
   // ---- direct messages ----
-  function threadPayload(thread, other) {
+  function threadPayload(store, viewer, thread, other) {
     return {
       id: thread.id,
       updated_at: thread.updated_at,
       classmate: other
-        ? publicProfile(other)
+        ? profileForViewer(store, viewer, other)
         : {
             id: "unknown",
             full_name: "Student",
@@ -1459,6 +1573,14 @@ export function mountStudentApiRoutes(app) {
     const thread = store.direct_threads[threadId];
     if (!thread || !thread.member_ids.includes(user.user_id)) {
       return res.status(404).json({ detail: "Thread not found" });
+    }
+    const otherId = thread.member_ids.find((id) => id !== user.user_id);
+    if (otherId && directMessagesBlocked(store, user.user_id, otherId)) {
+      return res.status(403).json({ detail: "Messages are unavailable because one of you has blocked the other." });
+    }
+    const other = Object.values(store.users).find((entry) => entry.user_id === otherId);
+    if (other?.privacy?.allow_direct_messages === false) {
+      return res.status(403).json({ detail: "This student has disabled direct messages." });
     }
     const draft = await readMessageDraft(req);
     const hasFiles = Array.isArray(draft.files) && draft.files.length > 0;
@@ -1488,6 +1610,8 @@ export function mountStudentApiRoutes(app) {
       forwarded: false,
       client_message_id: draft.clientMessageId || null,
     };
+    const uploaded = draft.files.map((file) => saveLibraryUpload(store, user, file, "Personal chat", thread.preview || "Conversation")).filter(Boolean);
+    message.attachments = uploaded.map(attachmentPayload);
     store.direct_messages[thread.id] = [...(store.direct_messages[thread.id] || []), message];
     thread.updated_at = message.created_at;
     thread.preview = draft.body.slice(0, 120);
@@ -1516,7 +1640,7 @@ export function mountStudentApiRoutes(app) {
       .map((t) => {
         const otherId = t.member_ids.find((id) => id !== user.user_id);
         const other = Object.values(store.users).find((u) => u.user_id === otherId);
-        return threadPayload(t, other);
+        return threadPayload(store, user, t, other);
       })
       .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
     return res.json({ threads });
@@ -1538,6 +1662,12 @@ export function mountStudentApiRoutes(app) {
     }
     const other = Object.values(store.users).find((u) => u.user_id === classmateId);
     if (!other) return res.status(404).json({ detail: "Student not found" });
+    if (directMessagesBlocked(store, user.user_id, classmateId)) {
+      return res.status(403).json({ detail: "Messages are unavailable because one of you has blocked the other." });
+    }
+    if (other.privacy?.allow_direct_messages === false) {
+      return res.status(403).json({ detail: "This student has disabled direct messages." });
+    }
     let thread = Object.values(store.direct_threads).find(
       (t) => t.member_ids.includes(user.user_id) && t.member_ids.includes(classmateId),
     );
@@ -1569,7 +1699,7 @@ export function mountStudentApiRoutes(app) {
         return res.status(503).json({ detail: "Personal chat could not be opened." });
       }
     }
-    return res.status(201).json(threadPayload(thread, other));
+    return res.status(201).json(threadPayload(store, user, thread, other));
   });
 
   app.delete("/api/student/messages/:threadId", async (req, res) => {
@@ -1726,15 +1856,19 @@ export function mountStudentApiRoutes(app) {
   app.post("/api/student/messages/:threadId/video", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    if (!livekitConfigured()) {
-      return res.status(503).json({
-        detail: "Video calls are not configured on this deploy. Set LIVEKIT_API_KEY, LIVEKIT_API_SECRET, and LIVEKIT_PUBLIC_URL.",
-      });
-    }
     const store = ensurePlatformChannels(readStore());
     const thread = store.direct_threads[req.params.threadId];
     if (!thread || !thread.member_ids.includes(user.user_id)) {
       return res.status(404).json({ detail: "Thread not found" });
+    }
+    const otherId = thread.member_ids.find((id) => id !== user.user_id);
+    if (otherId && directMessagesBlocked(store, user.user_id, otherId)) {
+      return res.status(403).json({ detail: "Calls are unavailable because one of you has blocked the other." });
+    }
+    if (!livekitConfigured()) {
+      return res.status(503).json({
+        detail: "Video calls are not configured on this deploy. Set LIVEKIT_API_KEY, LIVEKIT_API_SECRET, and LIVEKIT_PUBLIC_URL.",
+      });
     }
     const roomName = `student-dm-${String(thread.id).replace(/-/g, "")}`;
     try {
@@ -2891,6 +3025,16 @@ export function mountStudentApiRoutes(app) {
       return res.status(400).json({ detail: "Enter a message of up to 1000 characters." });
     }
     try {
+      const store = await storeForRequest();
+      const orchestrated = voiceOrchestratorEnabled()
+        ? await orchestratedVoiceTurn(message, user, language, activeFiles, store)
+        : null;
+      if (orchestrated?.text) {
+        return res.json(avaReply(orchestrated.text, orchestrated.tools_used, {
+          citations: orchestrated.citations || [],
+          learning: orchestrated.learning || null,
+        }));
+      }
       const llm = await llmReply(message, user, language, activeFiles);
       if (llm) return res.json(avaReply(llm, activeFiles.length ? ["llm", "lecture"] : ["llm"]));
       return res.json(localAssistantReply(message, user));
@@ -2932,7 +3076,10 @@ export function mountStudentApiRoutes(app) {
           ? await orchestratedVoiceTurn(transcript, user, language, activeFiles, store)
           : null;
         if (orchestrated?.text) {
-          reply = avaReply(orchestrated.text, orchestrated.tools_used);
+          reply = avaReply(orchestrated.text, orchestrated.tools_used, {
+            citations: orchestrated.citations || [],
+            learning: orchestrated.learning || null,
+          });
         } else {
           const llm = await llmReply(transcript, user, language, activeFiles);
           reply = llm
@@ -3019,6 +3166,8 @@ export function mountStudentApiRoutes(app) {
         },
       };
       const store = ensurePlatformChannels(readStore());
+      const libraryDocument = saveLibraryUpload(store, user, upload.file, "AI Voice Assistant", "Lecture upload");
+      note.library_document_id = libraryDocument?.id || null;
       store.lecture_notes[note.id] = note;
       writeStore(store);
       try {

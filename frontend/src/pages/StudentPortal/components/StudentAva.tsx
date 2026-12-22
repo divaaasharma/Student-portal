@@ -10,6 +10,7 @@ import {
   speakStudentAva,
   uploadLectureNotes,
   type LectureNoteSummary,
+  type StudentAvaReply,
 } from "../../../api/student";
 import {
   describeMicrophoneError,
@@ -44,7 +45,7 @@ import {
   type AvaTurn,
 } from "./studentAvaSessions";
 
-type Language = "en" | "hi" | "hinglish";
+type Language = "en" | "hi" | "hinglish" | "el" | "es" | "auto";
 
 const LECTURE_ACCEPT =
   ".mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.pdf,.docx,.txt,.md,video/*,audio/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain";
@@ -110,6 +111,14 @@ function lectureSheet(note: LectureNoteSummary): string {
 function lectureSummary(note: LectureNoteSummary): string {
   const count = note.notes?.topics?.length ?? 0;
   return `${note.title} — ${count} topic${count === 1 ? "" : "s"} from ${note.filename}. Say “quiz me” or “my notes”.`;
+}
+
+function citedReply(reply: StudentAvaReply): string {
+  const sources = (reply.citations || []).filter((source) => source.title);
+  if (!sources.length) return reply.text;
+  return `${reply.text}\n\nSources\n${sources.map((source, index) =>
+    `[${index + 1}] ${source.title}${source.url ? ` — ${source.url}` : ""}`,
+  ).join("\n")}`;
 }
 
 const StudentAva: React.FC = () => {
@@ -351,7 +360,7 @@ const StudentAva: React.FC = () => {
         const sheet = note.assistant_text?.trim() || lectureSheet(note);
         if (text) {
           const reply = await sendStudentAva(text, undefined, uploadedNames.current, language);
-          const messageId = push("assistant", `${sheet}\n\n${reply.text}`);
+          const messageId = push("assistant", `${sheet}\n\n${citedReply(reply)}`);
           setPending(reply.pending_confirmation);
           finishSpokenTurn(messageId, reply.text);
         } else {
@@ -363,7 +372,7 @@ const StudentAva: React.FC = () => {
       if (!text) return;
       if (!token) push("user", text);
       const reply = await sendStudentAva(text, token, uploadedNames.current, language);
-      const messageId = push("assistant", reply.text);
+      const messageId = push("assistant", citedReply(reply));
       setPending(reply.pending_confirmation);
       finishSpokenTurn(messageId, reply.text);
     } catch (err) {
@@ -396,7 +405,7 @@ const StudentAva: React.FC = () => {
         [spoken, file ? `(Uploaded ${file.name})` : ""].filter(Boolean).join("\n") ||
           (file ? `Uploaded ${file.name}` : "Voice message"),
       );
-      const assistantText = sheet ? `${sheet}\n\n${reply.text}` : reply.text;
+      const assistantText = sheet ? `${sheet}\n\n${citedReply(reply)}` : citedReply(reply);
       const messageId = push("assistant", assistantText);
       setPending(reply.pending_confirmation);
       finishSpokenTurn(messageId, reply.text);
@@ -458,7 +467,7 @@ const StudentAva: React.FC = () => {
     setDraft("");
     try {
       const reply = await sendStudentAvaPhoto(photo, question);
-      const messageId = push("assistant", reply.text);
+      const messageId = push("assistant", citedReply(reply));
       setPending(reply.pending_confirmation);
       finishSpokenTurn(messageId, reply.text);
     } catch (err) {
@@ -857,6 +866,9 @@ const StudentAva: React.FC = () => {
             },
             { label: "Hindi", icon: language === "hi" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("hi") },
             { label: "Hinglish", icon: language === "hinglish" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("hinglish") },
+            { label: "Greek (Ελληνικά)", icon: language === "el" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("el") },
+            { label: "Spanish (Español)", icon: language === "es" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("es") },
+            { label: "Auto-detect language", icon: language === "auto" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("auto") },
             {
               label: speakReplies ? "Spoken replies on" : "Spoken replies off",
               icon: speakReplies ? <Check size={15} /> : <span className="inline-block w-[15px]" />,

@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { addClinicReminder, fetchResearchCompanion, type ResearchCompanionTimeline } from "../../../api/student";
+import { addClinicReminder, fetchResearchCompanion, fetchStudentWorkspace, type ResearchCompanionTimeline } from "../../../api/student";
 import { STUDENT_PATHS } from "../routes";
 import { card } from "../ui/tokens";
-import { REMINDER_LEAD_MS } from "./calendarNotify";
 
 const field =
   "w-full min-w-0 rounded-xl border border-[var(--sp-line)] bg-[var(--sp-surface)] px-3 py-2.5 text-base text-[var(--sp-ink)] outline-none";
@@ -53,6 +52,8 @@ const StudentCalendar: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [streakDays, setStreakDays] = useState<number | null>(null);
+  const [loginDays, setLoginDays] = useState<string[]>([]);
   const [notifyState, setNotifyState] = useState<NotificationPermission | "unsupported">(
     typeof Notification === "undefined" ? "unsupported" : Notification.permission,
   );
@@ -77,10 +78,20 @@ const StudentCalendar: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    fetchStudentWorkspace()
+      .then((workspace) => {
+        setStreakDays(workspace.streak_days);
+        setLoginDays(workspace.login_days ?? []);
+      })
+      .catch(() => setStreakDays(null));
+  }, []);
+
+  useEffect(() => {
     setWhen(toDatetimeLocalValue(selected));
   }, [selected]);
 
   const days = useMemo(() => monthGrid(cursor), [cursor]);
+  const loginDaySet = useMemo(() => new Set(loginDays), [loginDays]);
   const monthLabel = cursor.toLocaleDateString(undefined, { month: "long", year: "numeric" });
 
   const eventsOnDay = (day: Date) =>
@@ -116,7 +127,7 @@ const StudentCalendar: React.FC = () => {
     setNotifyState(permission);
     setNotice(
       permission === "granted"
-        ? `Reminders will notify you ${REMINDER_LEAD_MS / 60000} minutes before each event while this portal is open.`
+        ? "Reminders will notify you at the scheduled time while this portal is open."
         : "Browser notifications are blocked. You will still see an in-app banner before each reminder.",
     );
   };
@@ -130,11 +141,14 @@ const StudentCalendar: React.FC = () => {
       </p>
 
       <section className={`${card} p-5 sm:p-6`}>
-        <p className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--sp-action)]">Day streak</p>
+        <p className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--sp-action)]">
+          {streakDays == null ? "Day streak" : `🔥 ${streakDays} day streak`}
+          {loginDays.length > 0 && <span className="ml-2 text-emerald-600">✓ Updated today</span>}
+        </p>
         <h2 className="mt-2 text-2xl font-semibold text-[var(--sp-ink)]">Your calendar</h2>
         <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--sp-ink-soft)]">
-          Save reminders for study blocks, deadlines, clinic, or anything on your timeline. Notifications fire{" "}
-          {REMINDER_LEAD_MS / 60000} minutes before each event.
+          Save reminders for study blocks, deadlines, clinic, or anything on your timeline. Notifications fire at the
+          scheduled time when notifications are enabled.
         </p>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -178,6 +192,9 @@ const StudentCalendar: React.FC = () => {
             const inMonth = day.getMonth() === cursor.getMonth();
             const dayEvents = eventsOnDay(day);
             const active = sameDay(day, selected);
+            const pad = (value: number) => String(value).padStart(2, "0");
+            const dayKey = `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+            const loginComplete = loginDaySet.has(dayKey);
             return (
               <button
                 key={day.toISOString()}
@@ -189,7 +206,10 @@ const StudentCalendar: React.FC = () => {
                   inMonth ? "text-[var(--sp-ink)]" : "text-[var(--sp-ink-soft)] opacity-60",
                 ].join(" ")}
               >
-                <span className="block text-sm font-semibold">{day.getDate()}</span>
+                <span className="flex items-center justify-between text-sm font-semibold">
+                  {day.getDate()}
+                  {loginComplete && <span className="text-base font-bold text-emerald-600" title="Daily login completed" aria-label="Daily login completed">✓</span>}
+                </span>
                 {dayEvents.slice(0, 2).map((item) => (
                   <span key={item.id} className="mt-1 block truncate text-[10px] font-semibold text-[var(--sp-action)]">
                     {item.title}
