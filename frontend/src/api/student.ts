@@ -1,6 +1,7 @@
 import apiClient from "./client";
 import type {
   StudentAnalyserDocument,
+  StudentLibraryDocument,
   StudentAnalyserMessage,
   StudentChatMessage,
   StudentCommunityChannel,
@@ -144,7 +145,9 @@ export async function fetchClassmate(studentId: string): Promise<StudentPublicPr
 }
 
 export async function fetchStudentWorkspace(): Promise<StudentWorkspace> {
-  const response = await apiClient.get<StudentWorkspace>("/api/student/workspace");
+  const response = await apiClient.get<StudentWorkspace>("/api/student/workspace", {
+    headers: { "X-Timezone-Offset": String(new Date().getTimezoneOffset()) },
+  });
   return response.data;
 }
 
@@ -330,10 +333,19 @@ export async function postStudentChat(
   return response.data;
 }
 
+export const STUDENT_WORKSPACE_CHANGED = "student-workspace-changed";
+
+function notifyWorkspaceChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(STUDENT_WORKSPACE_CHANGED));
+  }
+}
+
 export async function pinStudentChat(messageId: string): Promise<StudentChatMessage> {
   const response = await apiClient.post<StudentChatMessage>(
     `/api/student/chat/${encodeURIComponent(messageId)}/pin`,
   );
+  notifyWorkspaceChanged();
   return response.data;
 }
 
@@ -341,6 +353,24 @@ export async function unpinStudentChat(messageId: string): Promise<StudentChatMe
   const response = await apiClient.delete<StudentChatMessage>(
     `/api/student/chat/${encodeURIComponent(messageId)}/pin`,
   );
+  notifyWorkspaceChanged();
+  return response.data;
+}
+
+/** Bookmark a community room message (stored per user, works with Postgres chat). */
+export async function pinCommunityMessage(messageId: string): Promise<StudentCommunityMessage> {
+  const response = await apiClient.post<StudentCommunityMessage>(
+    `/api/student/community/messages/${encodeURIComponent(messageId)}/pin`,
+  );
+  notifyWorkspaceChanged();
+  return response.data;
+}
+
+export async function unpinCommunityMessage(messageId: string): Promise<StudentCommunityMessage> {
+  const response = await apiClient.delete<StudentCommunityMessage>(
+    `/api/student/community/messages/${encodeURIComponent(messageId)}/pin`,
+  );
+  notifyWorkspaceChanged();
   return response.data;
 }
 
@@ -489,6 +519,19 @@ export async function fetchAnalyserDocuments(): Promise<StudentAnalyserDocument[
     "/api/student/analyser/documents",
   );
   return response.data.documents ?? [];
+}
+
+export async function fetchAllStudentDocuments(): Promise<StudentLibraryDocument[]> {
+  const response = await apiClient.get<{ documents: StudentLibraryDocument[] }>("/api/student/documents");
+  return response.data.documents ?? [];
+}
+
+export async function fetchStudentLibraryFile(libraryId: string): Promise<Blob> {
+  const response = await apiClient.get<Blob>(`/api/student/documents/${encodeURIComponent(libraryId)}/file`, {
+    responseType: "blob",
+    timeout: 120000,
+  });
+  return response.data;
 }
 
 export async function uploadAnalyserDocument(file: File): Promise<StudentAnalyserDocument> {
@@ -814,13 +857,15 @@ export type StudentAvaReply = {
   tools_used: string[];
   pending_confirmation: { summary: string; token: string } | null;
   transcript?: string;
+  citations?: Array<{ title: string; url: string | null }>;
+  learning?: { weak_topics: string[] } | null;
 };
 
 export async function sendStudentAva(
   message: string,
   confirmationToken?: string,
   activeFiles?: string[],
-  language: "en" | "hi" | "hinglish" = "en",
+  language: "en" | "hi" | "hinglish" | "el" | "es" | "auto" = "en",
 ): Promise<StudentAvaReply> {
   const response = await apiClient.post<StudentAvaReply>("/api/student/assistant/chat", {
     message,
@@ -833,7 +878,7 @@ export async function sendStudentAva(
 
 export async function sendStudentAvaVoice(
   audio: Blob,
-  language: "en" | "hi" | "hinglish",
+  language: "en" | "hi" | "hinglish" | "el" | "es" | "auto",
   activeFiles?: string[],
 ): Promise<StudentAvaReply> {
   const body = new FormData();
@@ -889,7 +934,7 @@ export async function deleteLectureNote(noteId: string): Promise<void> {
   await apiClient.delete(`/api/student/assistant/notes/${encodeURIComponent(noteId)}`);
 }
 
-export async function speakStudentAva(text: string, language: "en" | "hi" | "hinglish"): Promise<Blob> {
+export async function speakStudentAva(text: string, language: "en" | "hi" | "hinglish" | "el" | "es" | "auto"): Promise<Blob> {
   const response = await apiClient.post("/api/student/assistant/speak", { text, language }, { responseType: "blob", timeout: 60000 });
   const blob = response.data as Blob;
   const contentType = String(response.headers?.["content-type"] || blob?.type || "").toLowerCase();

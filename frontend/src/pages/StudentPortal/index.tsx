@@ -4,13 +4,17 @@ import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useTheme } from "../../contexts/ThemeContext";
 import AnatomyExplorer from "./components/AnatomyExplorer";
 import ClinicalCases from "./components/ClinicalCases";
+import CalendarReminderNotifier from "./components/CalendarReminderNotifier";
 import DocumentAnalyser from "./components/DocumentAnalyser";
 import Community from "./components/community/Community";
 import PersonalChats from "./components/PersonalChats";
 import ResearchAssistant from "./components/ResearchAssistant";
 import StudyAssistant from "./components/StudyAssistant";
 import StudentAva from "./components/StudentAva";
+import StudentCalendar from "./components/StudentCalendar";
 import StudentDashboard from "./components/StudentDashboard";
+import StudentDocuments from "./components/StudentDocuments";
+import StudentSavedNotes from "./components/StudentSavedNotes";
 import StudentNav from "./components/StudentNav";
 import StudentSettings from "./components/StudentSettings";
 import { STUDENT_PATHS } from "./routes";
@@ -28,12 +32,15 @@ const SearchToResearch: React.FC = () => {
 
 const SECTION_TITLES: Record<string, string> = {
   [STUDENT_PATHS.dashboard]: "Dashboard",
+  [STUDENT_PATHS.documents]: "Documents",
   [STUDENT_PATHS.community]: "Community",
   [STUDENT_PATHS.messages]: "Personal Chats",
   [STUDENT_PATHS.analyser]: "AI Document Analyser",
   [STUDENT_PATHS.search]: "AI Medical Research",
   [STUDENT_PATHS.cases]: "Clinical Case Simulator",
   [STUDENT_PATHS.research]: "AI Medical Research",
+  [STUDENT_PATHS.calendar]: "Calendar",
+  [STUDENT_PATHS.savedNotes]: "Saved notes",
   [STUDENT_PATHS.study]: "Personal Study Assistant",
   [STUDENT_PATHS.anatomy]: "Interactive 3D Anatomy",
   [STUDENT_PATHS.assistant]: "AI Voice Assistant",
@@ -146,10 +153,12 @@ const StudentPortalFrame: React.FC = () => {
       )}
 
       <div className={`md:pl-[var(--student-nav-width)] ${leftSidebar.dragging ? "" : "transition-[padding] duration-200"} ${voiceAssistant ? "flex h-dvh min-h-0 flex-col" : ""}`}>
+        <CalendarReminderNotifier />
         <StudentHeader open={open} onOpen={() => setOpen(true)} />
         <main className={voiceAssistant ? "flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden" : "mx-auto w-full min-w-0 max-w-none px-4 py-4"}>
           <Routes>
             <Route index element={<StudentDashboard />} />
+            <Route path="documents" element={<StudentDocuments />} />
             <Route path="community/*" element={<Community />} />
             <Route path="communities/*" element={<Navigate to={STUDENT_PATHS.community} replace />} />
             <Route path="chat" element={<Navigate to={STUDENT_PATHS.community} replace />} />
@@ -158,6 +167,8 @@ const StudentPortalFrame: React.FC = () => {
             <Route path="search" element={<SearchToResearch />} />
             <Route path="cases" element={<ClinicalCases />} />
             <Route path="research" element={<ResearchAssistant />} />
+            <Route path="calendar" element={<StudentCalendar />} />
+            <Route path="saved-notes" element={<StudentSavedNotes />} />
             <Route path="study" element={<StudyAssistant />} />
             <Route path="anatomy" element={<AnatomyExplorer />} />
             <Route path="voice-assistant" element={<StudentAva />} />

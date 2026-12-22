@@ -56,7 +56,7 @@ export async function transcribeClip(data, opts = {}) {
   );
   const model = (process.env.WHISPER_MODEL || process.env.COMMUNITY_MODERATION_AI_TRANSCRIBE_MODEL || "whisper-1").trim();
   const requested = String(opts.language || "en").toLowerCase();
-  const language = requested === "hi" || requested === "hinglish" ? "hi" : "en";
+  const language = requested === "hi" || requested === "hinglish" ? "hi" : requested === "el" ? "el" : requested === "es" ? "es" : "en";
   const ext = suffixOf(opts.filename, opts.contentType);
   const filename = `clip${ext}`;
   const mime =
@@ -74,8 +74,8 @@ export async function transcribeClip(data, opts = {}) {
   const form = new FormData();
   form.append("file", new Blob([data], { type: mime }), filename);
   form.append("model", model);
-  // Hinglish: let Whisper auto-detect; Hindi/English: pin language for accuracy.
-  if (requested !== "hinglish") {
+  // Mixed or unknown speech is auto-detected; explicit choices improve accent accuracy.
+  if (requested !== "hinglish" && requested !== "auto") {
     form.append("language", language);
   }
   form.append("response_format", "json");
@@ -85,6 +85,12 @@ export async function transcribeClip(data, opts = {}) {
       ? "चिकित्सा छात्र Ava से हिंदी में पढ़ाई के बारे में बात कर रहा है।"
       : requested === "hinglish"
         ? "Medical student speaking Hinglish to Ava about anatomy, physiology, pathology, and exam prep."
+        : requested === "el"
+          ? "Φοιτητής ιατρικής μιλά φυσικά στα ελληνικά, με οποιαδήποτε τοπική προφορά, για ανατομία, φυσιολογία, παθολογία και ιατρική ορολογία. Κατάγραψε ακριβώς τις λέξεις."
+          : requested === "es"
+            ? "Estudiante de medicina hablando español natural, con cualquier acento regional, sobre anatomía, fisiología, patología y vocabulario médico. Transcribe las palabras exactas."
+            : requested === "auto"
+              ? "Medical student speaking naturally in any language or accent. Preserve the exact language, medical terminology, tone, and vocabulary spoken."
         : "Medical student speaking clearly to Ava about anatomy, physiology, pathology, pharmacology, and exam prep. Prefer exact words spoken.",
   );
   form.append("temperature", "0");

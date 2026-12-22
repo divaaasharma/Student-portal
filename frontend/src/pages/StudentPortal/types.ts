@@ -44,12 +44,15 @@ export type StudyExam = (typeof STUDY_EXAMS)[number];
 
 export type StudentSectionId =
   | "dashboard"
+  | "documents"
   | "community"
   | "messages"
   | "analyser"
   | "search"
   | "cases"
   | "research"
+  | "calendar"
+  | "savedNotes"
   | "study"
   | "anatomy"
   | "assistant"
@@ -61,6 +64,7 @@ export interface StudentPublicProfile {
   institution: string;
   course_year: string;
   interests: string[];
+  privacy?: StudentPrivacySettings;
   is_faculty?: boolean;
   is_blocked?: boolean;
   can_message?: boolean;
@@ -150,7 +154,7 @@ export interface StudentCommunityForwardTargets {
 
 export interface StudentWorkspace extends StudentPublicProfile {
   streak_days: number;
-  chat_messages: number;
+  login_days: string[];
   documents: number;
   saved_notes: number;
 }
@@ -199,6 +203,14 @@ export interface StudentAnalyserDocument {
   byte_size: number;
   page_count: number | null;
   created_at: string | null;
+}
+
+export interface StudentLibraryDocument extends Omit<StudentAnalyserDocument, "kind"> {
+  library_id: string;
+  source: string;
+  context: string;
+  downloadable: boolean;
+  kind: "pdf" | "note" | "image" | "video" | "audio" | "document";
 }
 
 export interface StudentAnalyserMessage {

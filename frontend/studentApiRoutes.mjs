@@ -11,6 +11,8 @@ import {
   flushStore,
   publicProfile,
   readStore,
+  recordStudentLogin,
+  reloadStoreIfRemote,
   writeStore,
   userFromSession,
 } from "./studentStore.mjs";
@@ -18,8 +20,21 @@ import {
   communityDbEnabled,
   ensureCommunityDb,
   insertCommunityMessage,
+  getCommunityMessagesByIds,
+  listCommunityActivityTimestamps,
   listCommunityMessages,
 } from "./communityDb.mjs";
+import {
+  findMessageById,
+  MAX_PINS_PER_USER,
+  migrateLegacyChatPins,
+  pinnedIdSet,
+  pruneUnavailablePins,
+  sanitizeMessageId,
+  setMessagePinned,
+  unavailablePinStub,
+  withSavedFlags,
+} from "./messagePins.mjs";
 import {
   AVA_TTS_MODEL,
   AVA_TTS_SPEED,
@@ -52,6 +67,8 @@ import {
   validateAnalyserUpload,
 } from "./analyserService.mjs";
 import { transcribeClip, transcriptionConfigured } from "./voiceTranscribe.mjs";
+import { voiceGatewayTextTurn, voiceOrchestratorEnabled } from "./voiceStack/gateway.mjs";
+import { attachVoiceAssistantWs } from "./voiceStack/gatewayWs.mjs";
 import {
   OpenAlexError,
   appraiseFromAbstracts,
@@ -141,6 +158,12 @@ const DIRECT_TYPES = {
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   xls: "application/vnd.ms-excel",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  opus: "audio/ogg",
+  aac: "audio/aac",
 };
 
 function directError(status, message) {
@@ -154,12 +177,6 @@ function directExtension(filename) {
   const dot = base.lastIndexOf(".");
   if (dot <= 0 || dot === base.length - 1) return "";
   return base.slice(dot + 1).toLowerCase();
-}
-
-function directKind(contentType) {
-  if (String(contentType).startsWith("image/")) return "image";
-  if (String(contentType).startsWith("video/")) return "video";
-  return "document";
 }
 
 function publicDirectAttachment(item) {
@@ -223,7 +240,7 @@ function readDirectMultipart(req) {
             const name = head.match(/name="([^"]+)"/)?.[1] || "";
             const filename = head.match(/filename="([^"]*)"/)?.[1];
             const body = part.subarray(splitAt + 4);
-            if (filename != null && (name === "files" || name === "file")) {
+            if (filename != null && (name === "files" || name === "file" || name === "audio")) {
               files.push(checkedDirectFile(filename, body));
             } else if (name) {
               fields[name] = body.toString("utf8");
@@ -245,10 +262,10 @@ function checkedDirectFile(filename, bytes) {
   const contentType = DIRECT_TYPES[extension];
   if (!contentType) throw directError(400, `${cleaned}: unsupported file type.`);
   if (!bytes.length) throw directError(400, `${cleaned}: the file is empty.`);
-  const video = extension === "mp4" || extension === "webm" || extension === "mov";
-  const limit = video ? 25 * 1024 * 1024 : 10 * 1024 * 1024;
+  const media = ["mp4", "webm", "mov", "mp3", "m4a", "wav", "ogg", "opus", "aac"].includes(extension);
+  const limit = media ? 25 * 1024 * 1024 : 10 * 1024 * 1024;
   if (bytes.length > limit) throw directError(413, `${cleaned}: maximum size is ${limit / (1024 * 1024)} MiB.`);
-  return { filename: cleaned, bytes, contentType };
+  return { filename: cleaned, data: bytes, contentType };
 }
 
 async function readMessageDraft(req) {
@@ -258,7 +275,7 @@ async function readMessageDraft(req) {
     if (parsed.files.length > DIRECT_MAX_FILES) {
       throw directError(400, "Choose no more than 8 attachments per message.");
     }
-    const total = parsed.files.reduce((sum, file) => sum + file.bytes.length, 0);
+    const total = parsed.files.reduce((sum, file) => sum + file.data.length, 0);
     if (total > DIRECT_MAX_TOTAL) throw directError(413, "Attachments must total 50 MiB or less.");
     return {
       body: String(parsed.fields.body || parsed.fields.text || "").trim(),
@@ -271,6 +288,38 @@ async function readMessageDraft(req) {
     clientMessageId: String(req.body?.client_message_id || "").trim(),
     files: [],
   };
+}
+
+function libraryKind(filename, contentType) {
+  const lower = String(filename || "").toLowerCase();
+  const type = String(contentType || "").toLowerCase();
+  if (type.includes("pdf") || lower.endsWith(".pdf")) return "pdf";
+  if (type.startsWith("image/")) return "image";
+  if (type.startsWith("video/")) return "video";
+  if (type.startsWith("audio/")) return "audio";
+  if (type.startsWith("text/") || lower.endsWith(".txt") || lower.endsWith(".md")) return "note";
+  return "document";
+}
+
+function saveLibraryUpload(store, user, file, source, context = "") {
+  if (!file?.data?.length) return null;
+  if (!store.file_library) store.file_library = {};
+  const filename = String(file.filename || "upload").slice(0, 200);
+  const stored = storeAnalyserFile(file.data, user.user_id, filename);
+  const item = {
+    id: crypto.randomUUID(), user_id: user.user_id, filename,
+    kind: libraryKind(filename, file.contentType),
+    content_type: file.contentType || "application/octet-stream",
+    byte_size: file.data.length, created_at: new Date().toISOString(),
+    source, context, storage_backend: stored.storageBackend,
+    storage_key: stored.storageKey, content_base64: stored.contentBase64,
+  };
+  store.file_library[item.id] = item;
+  return item;
+}
+
+function attachmentPayload(item) {
+  return item ? { id: item.id, kind: item.kind, filename: item.filename, content_type: item.content_type, byte_size: item.byte_size } : null;
 }
 
 function requireLocalStudent(req, res) {
@@ -307,9 +356,13 @@ function ensurePlatformChannels(store) {
   if (!store.documents) store.documents = {};
   if (!store.analyser_messages) store.analyser_messages = {};
   if (!store.chat_messages) store.chat_messages = {};
+  if (!store.message_pins) store.message_pins = {};
+  if (!store.message_pin_snapshots) store.message_pin_snapshots = {};
+  if (!store.direct_thread_pins) store.direct_thread_pins = {};
   if (!store.research_briefs) store.research_briefs = {};
   if (!store.study_decks) store.study_decks = {};
   if (!store.lecture_notes) store.lecture_notes = {};
+  if (!store.file_library) store.file_library = {};
   if (!store.friends) store.friends = {};
   if (!store.friend_requests) store.friend_requests = {};
   if (!store.blocks) store.blocks = {};
@@ -389,7 +442,7 @@ function communityDirectory(store, user) {
 
 function settingsPayload(user) {
   return {
-    ...publicProfile(user),
+    ...publicProfile(user, { includePrivate: true }),
     email: user.email,
     phone_e164: user.phone_e164 || null,
     has_avatar: Boolean(user.has_avatar),
@@ -403,11 +456,31 @@ function settingsPayload(user) {
   };
 }
 
-function avaReply(text, tools = ["help"]) {
+function hasBlocked(store, blockerId, targetId) {
+  return (store.blocks?.[blockerId] || []).some((entry) => entry.user_id === targetId);
+}
+
+function directMessagesBlocked(store, firstId, secondId) {
+  return hasBlocked(store, firstId, secondId) || hasBlocked(store, secondId, firstId);
+}
+
+function profileForViewer(store, viewer, other) {
+  const profile = publicProfile(other);
+  const blockedByViewer = hasBlocked(store, viewer.user_id, other.user_id);
+  const targetAllowsMessages = other.privacy?.allow_direct_messages !== false;
+  return {
+    ...profile,
+    is_blocked: blockedByViewer,
+    can_message: !directMessagesBlocked(store, viewer.user_id, other.user_id) && targetAllowsMessages,
+  };
+}
+
+function avaReply(text, tools = ["help"], metadata = {}) {
   return {
     text,
     tools_used: tools,
     pending_confirmation: null,
+    ...metadata,
   };
 }
 
@@ -498,6 +571,12 @@ async function llmReply(message, user, language = "en", activeFiles = []) {
       ? "Reply in clear Hindi (Devanagari). Keep medical terms accurate."
       : lang === "hinglish"
         ? "Reply in natural Hinglish (Hindi + English mix), warm and clear for medical students."
+        : lang === "el"
+          ? "Reply in natural modern Greek. Preserve accurate Greek and international medical terminology."
+          : lang === "es"
+            ? "Reply in natural Spanish. Match the student's regional vocabulary while keeping medical terminology accurate."
+          : lang === "auto"
+            ? "Detect the student's language and reply in that same language, matching their vocabulary naturally while keeping medical terminology accurate."
         : "Reply in clear English.";
   const docContext = lectureContextFor(user, activeFiles);
   const system = docContext
@@ -663,6 +742,8 @@ async function generateStudyContent({ kind, material, exam }) {
 function elevenLabsLanguageCode(language) {
   const lang = String(language || "en").toLowerCase();
   if (lang === "hi" || lang.startsWith("hi-") || lang === "hinglish") return "hi";
+  if (lang === "el" || lang.startsWith("el-")) return "el";
+  if (lang === "es" || lang.startsWith("es-")) return "es";
   return (process.env.ELEVENLABS_LANGUAGE_CODE || "en").trim() || "en";
 }
 
@@ -814,27 +895,337 @@ function slugify(name) {
   return `${base || "group"}-${crypto.randomBytes(3).toString("hex")}`;
 }
 
+function localDayKey(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function streakFromDayKeys(dayKeys, timezoneOffsetMinutes = 0) {
+  const days = new Set(dayKeys.filter(Boolean));
+  if (!days.size) return 0;
+  const offset = Number.isFinite(Number(timezoneOffsetMinutes)) ? Number(timezoneOffsetMinutes) : 0;
+  const now = new Date(Date.now() - offset * 60_000);
+  const todayKey = localDayKey(now.toISOString());
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yesterdayKey = localDayKey(yesterday.toISOString());
+  let cursor = days.has(todayKey) ? new Date(now) : days.has(yesterdayKey) ? yesterday : null;
+  if (!cursor) return 0;
+  let count = 0;
+  while (true) {
+    const key = localDayKey(cursor.toISOString());
+    if (!days.has(key)) break;
+    count += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return count;
+}
+
+function messageAuthorId(message) {
+  return message?.author?.id || message?.author?.user_id || message?.author_id || null;
+}
+
+/** Mirror Python workspace_service: community posts, DMs, analyser uploads (+ legacy chat). */
+function workspaceActivityDayKeys(store, userId) {
+  const keys = [];
+  for (const messages of Object.values(store.channel_messages || {})) {
+    for (const m of messages || []) {
+      if (messageAuthorId(m) === userId) keys.push(localDayKey(m.created_at));
+    }
+  }
+  for (const messages of Object.values(store.direct_messages || {})) {
+    for (const m of messages || []) {
+      if (messageAuthorId(m) === userId) keys.push(localDayKey(m.created_at));
+    }
+  }
+  for (const m of Object.values(store.chat_messages || {})) {
+    if (m.author_id === userId) keys.push(localDayKey(m.created_at));
+  }
+  for (const doc of Object.values(store.documents || {})) {
+    if (doc.user_id === userId) keys.push(localDayKey(doc.created_at));
+  }
+  for (const [docId, msgs] of Object.entries(store.analyser_messages || {})) {
+    const doc = store.documents?.[docId];
+    if (!doc || doc.user_id !== userId) continue;
+    for (const m of msgs || []) {
+      if (m.role === "user") keys.push(localDayKey(m.created_at));
+    }
+  }
+  return keys;
+}
+
+function allStudentDocuments(store, userId) {
+  const rows = [];
+  for (const doc of Object.values(store.documents || {})) {
+    if (doc.user_id !== userId) continue;
+    rows.push({ ...serializeDocument(doc), library_id: `analyser:${doc.id}`, source: doc.source_url ? "Website import" : "Document analyser", context: doc.source_url || "", downloadable: true });
+  }
+  for (const doc of Object.values(store.file_library || {})) {
+    if (doc.user_id !== userId) continue;
+    rows.push({ id: doc.id, library_id: `library:${doc.id}`, filename: doc.filename, kind: doc.kind, content_type: doc.content_type, byte_size: doc.byte_size || 0, page_count: null, created_at: doc.created_at, source: doc.source || "Upload", context: doc.context || "", downloadable: true });
+  }
+  for (const note of Object.values(store.lecture_notes || {})) {
+    if (note.user_id !== userId || note.library_document_id) continue;
+    rows.push({ id: note.id, library_id: `lecture:${note.id}`, filename: note.filename || `${note.title || "Lecture notes"}.txt`, kind: String(note.filename || "").toLowerCase().endsWith(".pdf") ? "pdf" : "note", content_type: "text/plain", byte_size: Buffer.byteLength(note.excerpt || ""), page_count: note.page_count || null, created_at: note.created_at, source: "AI Voice Assistant", context: "Lecture upload", downloadable: false });
+  }
+  for (const item of Object.values(store.cases || {})) {
+    if (item.user_id !== userId) continue;
+    for (const doc of item.documents || []) rows.push({ id: doc.id, library_id: `case:${item.id}:${doc.id}`, filename: doc.filename, kind: doc.kind, content_type: doc.content_type, byte_size: doc.byte_size || 0, page_count: null, created_at: doc.updated_at || item.updated_at, source: "Clinical case", context: item.title || "", downloadable: false });
+  }
+  for (const doc of Object.values(store.generated_documents || {})) {
+    if (doc.user_id === userId) rows.push({ ...doc, library_id: `generated:${doc.id}`, source: doc.source || "Generated PDF", downloadable: Boolean(doc.storage_key || doc.content_base64) });
+  }
+  return rows.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+}
+
+async function persistStoreChanges(store, dirty, context) {
+  if (!dirty) return;
+  writeStore(store);
+  try {
+    await flushStore();
+  } catch (err) {
+    console.error(`${context}: store save failed`, err.message);
+  }
+}
+
+async function resolvePinnedMessages(store, userId) {
+  let dirty = migrateLegacyChatPins(store, userId);
+  const pinned = [...pinnedIdSet(store, userId)];
+  const merged = new Map();
+  for (const id of pinned) {
+    const live = findMessageById(store, id);
+    if (live) merged.set(id, { ...live, saved: true });
+    else if (store.message_pin_snapshots?.[userId]?.[id]) {
+      merged.set(id, { ...store.message_pin_snapshots[userId][id], saved: true });
+    }
+  }
+  const missing = pinned.filter((id) => !merged.has(id));
+  if (missing.length && communityDbEnabled()) {
+    try {
+      await ensureCommunityDb();
+      const fromDb = await getCommunityMessagesByIds(missing);
+      for (const row of fromDb) {
+        merged.set(row.id, { ...row, saved: true });
+        const saved = setMessagePinned(store, userId, row.id, true, row);
+        if (saved.ok) dirty = true;
+      }
+      const stillMissing = missing.filter((id) => !merged.has(id));
+      for (const id of stillMissing) {
+        merged.set(id, { ...unavailablePinStub(id), saved: true });
+      }
+    } catch (err) {
+      console.error("saved notes: community lookup failed", err.message);
+      for (const id of missing) {
+        if (!merged.has(id)) merged.set(id, { ...unavailablePinStub(id), saved: true });
+      }
+    }
+  } else {
+    for (const id of missing) {
+      merged.set(id, { ...unavailablePinStub(id), saved: true });
+    }
+  }
+  const messages = [...merged.values()].sort((a, b) =>
+    String(b.created_at || "").localeCompare(String(a.created_at || "")),
+  );
+  return { messages, dirty };
+}
+
+function userCanPinMessage(store, user, message) {
+  const slug = message?.channel_slug;
+  if (!slug) return true;
+  const channel = store.channels?.[slug];
+  if (!channel || channel.is_archived) return false;
+  ensureMember(store, slug, user.user_id, "member");
+  return true;
+}
+
+function pinAuthorProfile(store, userId) {
+  const row = Object.values(store.users || {}).find((user) => user.user_id === userId);
+  return { id: userId, full_name: row?.full_name || "Student" };
+}
+
+function listDirectThreadPins(store, threadId) {
+  const rows = store.direct_thread_pins?.[threadId] || [];
+  return rows.map((row) => ({
+    message_id: row.message_id,
+    pinned_by: pinAuthorProfile(store, row.pinned_by),
+    pinned_at: row.pinned_at,
+  }));
+}
+
+async function storeForRequest() {
+  await reloadStoreIfRemote();
+  return ensurePlatformChannels(readStore());
+}
+
+async function lookupMessageForPin(store, messageId) {
+  const id = sanitizeMessageId(messageId);
+  if (!id) return null;
+  const found = findMessageById(store, id);
+  if (found) return found;
+  if (!communityDbEnabled()) return null;
+  try {
+    await ensureCommunityDb();
+    return (await getCommunityMessagesByIds([id]))[0] || null;
+  } catch (err) {
+    console.error("study note lookup failed", err.message);
+    return null;
+  }
+}
+
+async function applyStudyNotePin(req, res, pinned) {
+  const user = requireLocalStudent(req, res);
+  if (!user) return;
+  const messageId = sanitizeMessageId(req.params.messageId);
+  if (!messageId) {
+    return res.status(400).json({ detail: "Invalid message id." });
+  }
+  const store = await storeForRequest();
+  if (!pinned) {
+    setMessagePinned(store, user.user_id, messageId, false);
+    const legacy = store.chat_messages?.[messageId];
+    if (legacy) legacy.saved = false;
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("study note save failed", err.message);
+      return res.status(503).json({ detail: "Could not update that note. Try again." });
+    }
+    const existing =
+      findMessageById(store, messageId) ||
+      store.message_pin_snapshots?.[user.user_id]?.[messageId] ||
+      unavailablePinStub(messageId);
+    return res.json({ ...existing, saved: false });
+  }
+  const message = await lookupMessageForPin(store, messageId);
+  if (!message) {
+    return res.status(404).json({
+      detail: "Message not found. Reload the room and try again.",
+    });
+  }
+  if (!userCanPinMessage(store, user, message)) {
+    return res.status(403).json({ detail: "You cannot save notes from that room." });
+  }
+  const result = setMessagePinned(store, user.user_id, messageId, true, message);
+  if (!result.ok && result.reason === "limit") {
+    return res.status(400).json({
+      detail: `You can save up to ${MAX_PINS_PER_USER} study notes. Remove one before adding another.`,
+    });
+  }
+  if (!result.ok) {
+    return res.status(400).json({ detail: "Could not save that note." });
+  }
+  migrateLegacyChatPins(store, user.user_id);
+  writeStore(store);
+  try {
+    await flushStore();
+  } catch (err) {
+    console.error("study note save failed", err.message);
+    return res.status(503).json({ detail: "Could not save that note. Try again." });
+  }
+  const snapshot = store.message_pin_snapshots?.[user.user_id]?.[messageId];
+  return res.json({ ...(snapshot || message), saved: true });
+}
+
+async function orchestratedVoiceTurn(utterance, user, language, activeFiles, store) {
+  const activityKeys = workspaceActivityDayKeys(store, user.user_id);
+  const streakDays = streakFromDayKeys(activityKeys);
+  return voiceGatewayTextTurn({
+    utterance,
+    user,
+    store,
+    language,
+    activeFiles,
+    chatJson: openaiChatCompletion,
+    deps: {
+      llmReply,
+      buildResearchBrief,
+      groundedAnswer,
+      readStore,
+      ensurePlatformChannels,
+      writeStore,
+      streakDays,
+    },
+  });
+}
+
+export function attachVoiceOrchestratorWs(httpServer) {
+  if (!httpServer || !voiceOrchestratorEnabled()) return;
+  attachVoiceAssistantWs(httpServer, {
+    sessionCookie: SESSION_COOKIE,
+    userFromSession,
+    onTextTurn: async (user, { text, language, activeFiles }) => {
+      const store = await storeForRequest();
+      const result = await orchestratedVoiceTurn(text, user, language, activeFiles, store);
+      if (!result?.text) throw new Error("Orchestrator returned no text");
+      return result;
+    },
+  });
+  console.log("voice assistant WS: /api/student/assistant/ws");
+}
+
 export function mountStudentApiRoutes(app) {
   // ---- identity / workspace ----
   app.get("/api/student/me", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json(publicProfile(user));
+    return res.json(publicProfile(user, { includePrivate: true }));
   });
 
-  app.get("/api/student/workspace", (req, res) => {
+  app.get("/api/student/workspace", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = await storeForRequest();
+    const storedUser = store.users?.[user.email] || user;
+    recordStudentLogin(storedUser, req.get("x-timezone-offset"));
+    const docs = allStudentDocuments(store, storedUser.user_id);
+    const activityKeys = workspaceActivityDayKeys(store, storedUser.user_id);
+    for (const day of storedUser.login_days || []) activityKeys.push(day);
+    if (communityDbEnabled()) {
+      try {
+        const stamps = await listCommunityActivityTimestamps(storedUser.user_id);
+        for (const iso of stamps) activityKeys.push(localDayKey(iso));
+      } catch (err) {
+        console.error("workspace streak: community activity lookup failed", err.message);
+      }
+    }
+    const { dirty } = await resolvePinnedMessages(store, storedUser.user_id);
+    await persistStoreChanges(store, dirty, "workspace");
+    return res.json({
+      ...publicProfile(storedUser, { includePrivate: true }),
+      streak_days: streakFromDayKeys(activityKeys, storedUser.timezone_offset_minutes),
+      login_days: storedUser.login_days || [],
+      documents: docs.length,
+      saved_notes: pinnedIdSet(store, storedUser.user_id).size,
+    });
+  });
+
+  app.get("/api/student/documents", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = await storeForRequest();
+    return res.json({ documents: allStudentDocuments(store, user.user_id) });
+  });
+
+  app.get("/api/student/documents/:libraryId/file", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const store = ensurePlatformChannels(readStore());
-    const docs = Object.values(store.documents || {}).filter((d) => d.user_id === user.user_id);
-    const chats = Object.values(store.chat_messages || {}).filter((m) => m.author_id === user.user_id);
-    return res.json({
-      ...publicProfile(user),
-      streak_days: 1,
-      chat_messages: chats.length,
-      documents: docs.length,
-      saved_notes: chats.filter((m) => m.saved).length,
-    });
+    const [source, id] = String(req.params.libraryId).split(":", 2);
+    const doc = source === "analyser" ? store.documents?.[id] : source === "library" ? store.file_library?.[id] : source === "generated" ? store.generated_documents?.[id] : null;
+    if (!doc || doc.user_id !== user.user_id) return res.status(404).json({ detail: "Document not found" });
+    try {
+      const data = readAnalyserStored(doc);
+      res.setHeader("Content-Type", doc.content_type || "application/octet-stream");
+      res.setHeader("Content-Disposition", `inline; filename="${encodeURIComponent(doc.filename || "document")}"`);
+      return res.send(data);
+    } catch {
+      return res.status(404).json({ detail: "Document file is unavailable" });
+    }
   });
 
   app.get("/api/student/settings", (req, res) => {
@@ -902,7 +1293,7 @@ export function mountStudentApiRoutes(app) {
     const students = Object.values(store.users)
       .filter((u) => u.user_id !== user.user_id)
       .filter((u) => !q || u.full_name.toLowerCase().includes(q) || u.email.includes(q))
-      .map((u) => publicProfile(u));
+      .map((u) => profileForViewer(store, user, u));
     return res.json({ students });
   });
 
@@ -912,7 +1303,7 @@ export function mountStudentApiRoutes(app) {
     const store = readStore();
     const other = Object.values(store.users).find((u) => u.user_id === req.params.studentId);
     if (!other) return res.status(404).json({ detail: "Student not found" });
-    return res.json(publicProfile(other));
+    return res.json(profileForViewer(store, user, other));
   });
 
   app.get("/api/student/friends", (req, res) => {
@@ -923,7 +1314,7 @@ export function mountStudentApiRoutes(app) {
     const friends = ids
       .map((id) => Object.values(store.users).find((u) => u.user_id === id))
       .filter(Boolean)
-      .map((u) => publicProfile(u));
+      .map((u) => profileForViewer(store, user, u));
     return res.json({ friends });
   });
 
@@ -1167,7 +1558,7 @@ export function mountStudentApiRoutes(app) {
   app.get("/api/student/community/channels/:slug/messages", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const store = ensurePlatformChannels(readStore());
+    const store = await storeForRequest();
     const channel = store.channels[req.params.slug];
     if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
     ensureMember(store, channel.slug, user.user_id, "member");
@@ -1184,9 +1575,12 @@ export function mountStudentApiRoutes(app) {
     }
     return res.json({
       channel: channelPayload(channel, true, store.channel_members[`${channel.slug}:${user.user_id}`]?.role || "member"),
-      messages,
+      messages: withSavedFlags(store, user.user_id, messages),
     });
   });
+
+  app.post("/api/student/community/messages/:messageId/pin", async (req, res) => applyStudyNotePin(req, res, true));
+  app.delete("/api/student/community/messages/:messageId/pin", async (req, res) => applyStudyNotePin(req, res, false));
 
   app.post("/api/student/community/channels/:slug/messages", async (req, res) => {
     const user = requireLocalStudent(req, res);
@@ -1195,7 +1589,12 @@ export function mountStudentApiRoutes(app) {
     const channel = store.channels[req.params.slug];
     if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
     ensureMember(store, channel.slug, user.user_id, "member");
-    const draft = await readMessageDraft(req);
+    let draft;
+    try {
+      draft = await readMessageDraft(req);
+    } catch (error) {
+      return res.status(error.status || 400).json({ detail: error.message || "Could not read that attachment." });
+    }
     const hasFiles = Array.isArray(draft.files) && draft.files.length > 0;
     if (!draft.body && !hasFiles) {
       return res.status(400).json({ detail: "Write a message or attach a file." });
@@ -1214,6 +1613,8 @@ export function mountStudentApiRoutes(app) {
       reply_to: null,
       forwarded: false,
     };
+    const uploaded = draft.files.map((file) => saveLibraryUpload(store, user, file, "Community chat", channel.name)).filter(Boolean);
+    message.attachments = uploaded.map(attachmentPayload);
     if (communityDbEnabled()) {
       try {
         await ensureCommunityDb();
@@ -1279,12 +1680,12 @@ export function mountStudentApiRoutes(app) {
   });
 
   // ---- direct messages ----
-  function threadPayload(thread, other) {
+  function threadPayload(store, viewer, thread, other) {
     return {
       id: thread.id,
       updated_at: thread.updated_at,
       classmate: other
-        ? publicProfile(other)
+        ? profileForViewer(store, viewer, other)
         : {
             id: "unknown",
             full_name: "Student",
@@ -1311,6 +1712,14 @@ export function mountStudentApiRoutes(app) {
     if (!thread || !thread.member_ids.includes(user.user_id)) {
       return res.status(404).json({ detail: "Thread not found" });
     }
+    const otherId = thread.member_ids.find((id) => id !== user.user_id);
+    if (otherId && directMessagesBlocked(store, user.user_id, otherId)) {
+      return res.status(403).json({ detail: "Messages are unavailable because one of you has blocked the other." });
+    }
+    const other = Object.values(store.users).find((entry) => entry.user_id === otherId);
+    if (other?.privacy?.allow_direct_messages === false) {
+      return res.status(403).json({ detail: "This student has disabled direct messages." });
+    }
     let draft;
     try {
       draft = await readMessageDraft(req);
@@ -1327,18 +1736,12 @@ export function mountStudentApiRoutes(app) {
       );
       if (existing) return res.status(201).json(publicDirectMessage(existing));
     }
-    const attachments = draft.files.map((file) => ({
-      id: crypto.randomUUID(),
-      filename: file.filename,
-      kind: directKind(file.contentType),
-      content_type: file.contentType,
-      byte_size: file.bytes.length,
-      content_base64: file.bytes.toString("base64"),
-    }));
+    const uploaded = draft.files.map((file) => saveLibraryUpload(store, user, file, "Personal chat", thread.preview || "Conversation")).filter(Boolean);
+    const attachments = uploaded.map(attachmentPayload);
     const message = {
       id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
-      body: draft.body || (hasFiles ? attachments[0].filename : ""),
+      body: draft.body || (hasFiles ? attachments[0]?.filename || "(attachment)" : ""),
       attachment: attachments[0] || null,
       attachments,
       author: publicProfile(user),
@@ -1380,7 +1783,7 @@ export function mountStudentApiRoutes(app) {
       .map((t) => {
         const otherId = t.member_ids.find((id) => id !== user.user_id);
         const other = Object.values(store.users).find((u) => u.user_id === otherId);
-        return threadPayload(t, other);
+        return threadPayload(store, user, t, other);
       })
       .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
     return res.json({ threads });
@@ -1402,6 +1805,12 @@ export function mountStudentApiRoutes(app) {
     }
     const other = Object.values(store.users).find((u) => u.user_id === classmateId);
     if (!other) return res.status(404).json({ detail: "Student not found" });
+    if (directMessagesBlocked(store, user.user_id, classmateId)) {
+      return res.status(403).json({ detail: "Messages are unavailable because one of you has blocked the other." });
+    }
+    if (other.privacy?.allow_direct_messages === false) {
+      return res.status(403).json({ detail: "This student has disabled direct messages." });
+    }
     let thread = Object.values(store.direct_threads).find(
       (t) => t.member_ids.includes(user.user_id) && t.member_ids.includes(classmateId),
     );
@@ -1433,7 +1842,7 @@ export function mountStudentApiRoutes(app) {
         return res.status(503).json({ detail: "Personal chat could not be opened." });
       }
     }
-    return res.status(201).json(threadPayload(thread, other));
+    return res.status(201).json(threadPayload(store, user, thread, other));
   });
 
   app.delete("/api/student/messages/:threadId", async (req, res) => {
@@ -1455,6 +1864,7 @@ export function mountStudentApiRoutes(app) {
     if (allHidden) {
       delete store.direct_threads[thread.id];
       delete store.direct_messages[thread.id];
+      delete store.direct_thread_pins[thread.id];
     }
     writeStore(store);
     try {
@@ -1467,13 +1877,13 @@ export function mountStudentApiRoutes(app) {
     return res.json({ ok: true, deleted: true, thread_id: thread.id });
   });
 
-  app.get("/api/student/messages/:threadId", (req, res) => {
+  app.get("/api/student/messages/:threadId", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     if (req.params.threadId === "realtime" || req.params.threadId === "ws") {
       return res.status(404).json({ detail: "Not found" });
     }
-    const store = ensurePlatformChannels(readStore());
+    const store = await storeForRequest();
     const thread = store.direct_threads[req.params.threadId];
     if (!thread || !thread.member_ids.includes(user.user_id)) {
       return res.status(404).json({ detail: "Thread not found" });
@@ -1482,8 +1892,12 @@ export function mountStudentApiRoutes(app) {
       return res.status(404).json({ detail: "Thread not found" });
     }
     return res.json({
-      messages: (store.direct_messages[thread.id] || []).map(publicDirectMessage),
-      pins: [],
+      messages: withSavedFlags(
+        store,
+        user.user_id,
+        (store.direct_messages[thread.id] || []).map(publicDirectMessage),
+      ),
+      pins: listDirectThreadPins(store, thread.id),
     });
   });
 
@@ -1496,10 +1910,26 @@ export function mountStudentApiRoutes(app) {
       return res.status(404).json({ detail: "Thread not found" });
     }
     const message = (store.direct_messages[thread.id] || []).find((item) => item.id === req.params.messageId);
-    const attachment = message?.attachments?.find((item) => item.id === req.params.attachmentId);
-    if (!attachment?.content_base64) return res.status(404).json({ detail: "Attachment not found" });
-    const bytes = Buffer.from(String(attachment.content_base64), "base64");
-    const inline = String(attachment.content_type || "").startsWith("image/") || String(attachment.content_type || "").startsWith("video/");
+    const attachment = message?.attachments?.find((item) => item.id === req.params.attachmentId)
+      || (message?.attachment?.id === req.params.attachmentId ? message.attachment : null);
+    if (!attachment) return res.status(404).json({ detail: "Attachment not found" });
+    let bytes = null;
+    if (attachment.content_base64) {
+      bytes = Buffer.from(String(attachment.content_base64), "base64");
+    } else {
+      const library = store.file_library?.[attachment.id];
+      if (library) {
+        try {
+          bytes = readAnalyserStored(library);
+        } catch {
+          bytes = null;
+        }
+      }
+    }
+    if (!bytes?.length) return res.status(404).json({ detail: "Attachment not found" });
+    const inline = String(attachment.content_type || "").startsWith("image/")
+      || String(attachment.content_type || "").startsWith("video/")
+      || String(attachment.content_type || "").startsWith("audio/");
     const filename = String(attachment.filename || "attachment").replace(/["\r\n]/g, "");
     res.setHeader("Content-Type", attachment.content_type || "application/octet-stream");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -1525,16 +1955,58 @@ export function mountStudentApiRoutes(app) {
     return res.json({ ok: true });
   });
 
-  app.put("/api/student/messages/:threadId/pins/:messageId", (req, res) => {
+  app.put("/api/student/messages/:threadId/pins/:messageId", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json({ ok: true });
+    const store = await storeForRequest();
+    const thread = store.direct_threads[req.params.threadId];
+    if (!thread || !thread.member_ids.includes(user.user_id)) {
+      return res.status(404).json({ detail: "Thread not found" });
+    }
+    const messageId = sanitizeMessageId(req.params.messageId);
+    const inThread = (store.direct_messages[thread.id] || []).some((row) => row.id === messageId);
+    if (!inThread) return res.status(404).json({ detail: "Message not found in this chat." });
+    if (!store.direct_thread_pins[thread.id]) store.direct_thread_pins[thread.id] = [];
+    const pins = store.direct_thread_pins[thread.id];
+    if (!pins.some((row) => row.message_id === messageId)) {
+      pins.push({
+        message_id: messageId,
+        pinned_by: user.user_id,
+        pinned_at: new Date().toISOString(),
+      });
+    }
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("direct thread pin failed", err.message);
+      return res.status(503).json({ detail: "Could not pin that message." });
+    }
+    return res.json({ ok: true, pins: listDirectThreadPins(store, thread.id) });
   });
 
-  app.delete("/api/student/messages/:threadId/pins/:messageId", (req, res) => {
+  app.delete("/api/student/messages/:threadId/pins/:messageId", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json({ ok: true });
+    const store = await storeForRequest();
+    const thread = store.direct_threads[req.params.threadId];
+    if (!thread || !thread.member_ids.includes(user.user_id)) {
+      return res.status(404).json({ detail: "Thread not found" });
+    }
+    const messageId = sanitizeMessageId(req.params.messageId);
+    if (store.direct_thread_pins[thread.id]) {
+      store.direct_thread_pins[thread.id] = store.direct_thread_pins[thread.id].filter(
+        (row) => row.message_id !== messageId,
+      );
+    }
+    writeStore(store);
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("direct thread unpin failed", err.message);
+      return res.status(503).json({ detail: "Could not unpin that message." });
+    }
+    return res.json({ ok: true, pins: listDirectThreadPins(store, thread.id) });
   });
 
   app.delete("/api/student/messages/:threadId/messages/:messageId", async (req, res) => {
@@ -1567,15 +2039,19 @@ export function mountStudentApiRoutes(app) {
   app.post("/api/student/messages/:threadId/video", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    if (!livekitConfigured()) {
-      return res.status(503).json({
-        detail: "Video calls are not configured on this deploy. Set LIVEKIT_API_KEY, LIVEKIT_API_SECRET, and LIVEKIT_PUBLIC_URL.",
-      });
-    }
     const store = ensurePlatformChannels(readStore());
     const thread = store.direct_threads[req.params.threadId];
     if (!thread || !thread.member_ids.includes(user.user_id)) {
       return res.status(404).json({ detail: "Thread not found" });
+    }
+    const otherId = thread.member_ids.find((id) => id !== user.user_id);
+    if (otherId && directMessagesBlocked(store, user.user_id, otherId)) {
+      return res.status(403).json({ detail: "Calls are unavailable because one of you has blocked the other." });
+    }
+    if (!livekitConfigured()) {
+      return res.status(503).json({
+        detail: "Video calls are not configured on this deploy. Set LIVEKIT_API_KEY, LIVEKIT_API_SECRET, and LIVEKIT_PUBLIC_URL.",
+      });
     }
     const roomName = `student-dm-${String(thread.id).replace(/-/g, "")}`;
     try {
@@ -1625,13 +2101,14 @@ export function mountStudentApiRoutes(app) {
     return res.json({ messages });
   });
 
-  app.get("/api/student/chat/saved", (req, res) => {
+  app.get("/api/student/chat/saved", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const messages = Object.values(store.chat_messages).filter(
-      (m) => m.author_id === user.user_id && m.saved,
-    );
+    const store = await storeForRequest();
+    const { messages, dirty: resolvedDirty } = await resolvePinnedMessages(store, user.user_id);
+    let dirty = resolvedDirty;
+    if (req.query?.prune === "1" && pruneUnavailablePins(store, user.user_id)) dirty = true;
+    await persistStoreChanges(store, dirty, "saved notes");
     return res.json({ messages });
   });
 
@@ -1658,25 +2135,8 @@ export function mountStudentApiRoutes(app) {
     return res.status(201).json(message);
   });
 
-  app.post("/api/student/chat/:messageId/pin", (req, res) => {
-    const user = requireLocalStudent(req, res);
-    if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const message = store.chat_messages[req.params.messageId];
-    if (message) message.saved = true;
-    writeStore(store);
-    return res.json(message || { id: req.params.messageId, saved: true });
-  });
-
-  app.delete("/api/student/chat/:messageId/pin", (req, res) => {
-    const user = requireLocalStudent(req, res);
-    if (!user) return;
-    const store = ensurePlatformChannels(readStore());
-    const message = store.chat_messages[req.params.messageId];
-    if (message) message.saved = false;
-    writeStore(store);
-    return res.json(message || { id: req.params.messageId, saved: false });
-  });
+  app.post("/api/student/chat/:messageId/pin", async (req, res) => applyStudyNotePin(req, res, true));
+  app.delete("/api/student/chat/:messageId/pin", async (req, res) => applyStudyNotePin(req, res, false));
 
   app.get("/api/student/analyser/documents", (req, res) => {
     const user = requireLocalStudent(req, res);
@@ -2711,7 +3171,7 @@ export function mountStudentApiRoutes(app) {
     const startsAt = String(req.body?.starts_at || "").trim();
     const location = String(req.body?.location || "").trim() || null;
     if (!title || !startsAt) {
-      return res.status(400).json({ detail: "Add a title and time for the clinic reminder." });
+      return res.status(400).json({ detail: "Add a title and time for the reminder." });
     }
     const when = new Date(startsAt);
     if (Number.isNaN(when.getTime())) {
@@ -2748,6 +3208,16 @@ export function mountStudentApiRoutes(app) {
       return res.status(400).json({ detail: "Enter a message of up to 1000 characters." });
     }
     try {
+      const store = await storeForRequest();
+      const orchestrated = voiceOrchestratorEnabled()
+        ? await orchestratedVoiceTurn(message, user, language, activeFiles, store)
+        : null;
+      if (orchestrated?.text) {
+        return res.json(avaReply(orchestrated.text, orchestrated.tools_used, {
+          citations: orchestrated.citations || [],
+          learning: orchestrated.learning || null,
+        }));
+      }
       const llm = await llmReply(message, user, language, activeFiles);
       if (llm) return res.json(avaReply(llm, activeFiles.length ? ["llm", "lecture"] : ["llm"]));
       return res.json(localAssistantReply(message, user));
@@ -2784,10 +3254,21 @@ export function mountStudentApiRoutes(app) {
       });
       let reply;
       try {
-        const llm = await llmReply(transcript, user, language, activeFiles);
-        reply = llm
-          ? avaReply(llm, activeFiles.length ? ["voice", "llm", "lecture"] : ["voice", "llm"])
-          : localAssistantReply(transcript, user);
+        const store = await storeForRequest();
+        const orchestrated = voiceOrchestratorEnabled()
+          ? await orchestratedVoiceTurn(transcript, user, language, activeFiles, store)
+          : null;
+        if (orchestrated?.text) {
+          reply = avaReply(orchestrated.text, orchestrated.tools_used, {
+            citations: orchestrated.citations || [],
+            learning: orchestrated.learning || null,
+          });
+        } else {
+          const llm = await llmReply(transcript, user, language, activeFiles);
+          reply = llm
+            ? avaReply(llm, activeFiles.length ? ["voice", "llm", "lecture"] : ["voice", "llm"])
+            : localAssistantReply(transcript, user);
+        }
       } catch (err) {
         console.error("assistant voice chat failed", err.message);
         reply = localAssistantReply(transcript, user);
@@ -2868,6 +3349,8 @@ export function mountStudentApiRoutes(app) {
         },
       };
       const store = ensurePlatformChannels(readStore());
+      const libraryDocument = saveLibraryUpload(store, user, upload.file, "AI Voice Assistant", "Lecture upload");
+      note.library_document_id = libraryDocument?.id || null;
       store.lecture_notes[note.id] = note;
       writeStore(store);
       try {
