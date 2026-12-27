@@ -80,6 +80,80 @@ export function findUserByEmail(email) {
   const key = String(email || "").trim().toLowerCase();
   return store.users[key] || null;
 }
+function findUserByUpstreamId(upstreamUserId) {
+  const id = String(upstreamUserId || "").trim();
+  if (!id) return null;
+
+  const store = readStore();
+  return Object.values(store.users).find(
+    (user) => user.upstream_user_id === id
+  ) || null;
+}
+
+/**
+ * Map a verified upstream student identity to a local portal account.
+ */
+export function resolveStudentForUpstreamIdentity(identity) {
+  const upstreamUserId = String(identity?.user_id || "").trim();
+  const emailKey = String(identity?.email || "").trim().toLowerCase();
+
+  if (!upstreamUserId || !emailKey || !emailKey.includes("@")) {
+    const err = new Error("Upstream identity is incomplete.");
+    err.status = 502;
+    throw err;
+  }
+
+  const store = readStore();
+  let user = store.users[emailKey] || findUserByUpstreamId(upstreamUserId);
+
+  const displayName =
+    String(identity?.name || identity?.full_name || "").trim() ||
+    emailKey.split("@")[0];
+
+  const profileId = String(identity?.profile_id || "").trim();
+
+  if (user) {
+    user.upstream_user_id = upstreamUserId;
+
+    if (!user.full_name || user.full_name === user.email.split("@")[0]) {
+      user.full_name = displayName;
+    }
+
+    if (profileId && !user.profile_id) {
+      user.profile_id = profileId;
+    }
+
+    if (!user.auth_source) {
+      user.auth_source = user.password_hash ? "local" : "upstream";
+    }
+
+    store.users[user.email] = user;
+    writeStore(store);
+    return user;
+  }
+
+  const userId = crypto.randomUUID();
+
+  store.users[emailKey] = {
+    user_id: userId,
+    profile_id: profileId || crypto.randomUUID(),
+    email: emailKey,
+    password_hash: bcrypt.hashSync(
+      crypto.randomBytes(32).toString("hex"),
+      12
+    ),
+    full_name: displayName,
+    institution: String(identity?.institution || "").trim(),
+    course_year: String(identity?.course_year || "").trim(),
+    interests: [],
+    upstream_user_id: upstreamUserId,
+    auth_source: "upstream",
+    created_at: new Date().toISOString(),
+  };
+
+  writeStore(store);
+  return store.users[emailKey];
+}
 
 export function createStudent({ email, password, full_name, institution, course_year, interests }) {
   const key = String(email || "").trim().toLowerCase();

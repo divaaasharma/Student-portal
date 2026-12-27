@@ -21,6 +21,10 @@ import {
   userFromSession,
 } from "./studentStore.mjs";
 import { mountStudentApiRoutes } from "./studentApiRoutes.mjs";
+import {
+  bridgeUpstreamStudentLogin,
+  sendProxyLoginResult,
+} from "./studentUpstreamAuth.mjs";
 import { attachStudentRealtime } from "./studentRealtime.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -164,18 +168,47 @@ app.post("/auth/login", express.json({ limit: "1mb" }), async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
   const password = String(req.body?.password || "");
   const local = authenticateStudent(email, password);
+
   if (local) {
     const token = createSession(local.user_id);
     try {
       await flushStore();
     } catch (err) {
       console.error("student session save failed", err.message);
-      return res.status(503).json({ detail: "Account database is unavailable. Try again." });
+      return res.status(503).json({
+        detail: "Account database is unavailable. Try again.",
+      });
     }
     setSessionCookie(res, token);
     return res.json(loginPayload(local));
   }
-  return forwardJson(req, res, "/auth/login");
+
+  const bridged = await bridgeUpstreamStudentLogin(req, {
+    upstream,
+    upstreamHost,
+  });
+
+  if (bridged.kind === "success") {
+    const token = createSession(bridged.user.user_id);
+
+    try {
+      await flushStore();
+    } catch (err) {
+      console.error("student session save failed", err.message);
+      return res.status(503).json({
+        detail: "Account database is unavailable. Try again.",
+      });
+    }
+
+    for (const cookie of bridged.upstreamSetCookies) {
+      res.append("set-cookie", cookie);
+    }
+
+    setSessionCookie(res, token);
+    return res.json(bridged.loginJson);
+  }
+
+  return sendProxyLoginResult(res, bridged);
 });
 
 app.post("/auth/logout", express.json({ limit: "1mb" }), async (req, res) => {
